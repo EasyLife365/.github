@@ -13,7 +13,7 @@ export function parseTrustedBotIds(raw, warn = () => {}) {
   const ids = new Set();
   for (const token of String(raw ?? '').split(',').map((s) => s.trim()).filter(Boolean)) {
     if (/^[0-9]+$/.test(token)) ids.add(token);
-    else warn(`trusted-review-bot-ids: "${token.slice(0, 60)}" is not a numeric user id and is ignored (list bot accounts by id, not by name)`);
+    else warn(`trusted-review-bot-ids: "${token.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 60)}" is not a numeric user id and is ignored (list bot accounts by id, not by name)`);
   }
   return ids;
 }

@@ -8,6 +8,8 @@ test('ids are parsed from a comma list; names are dropped with a warning', () =>
   assert.deepEqual([...ids], ['329893983', '12']);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /not a numeric user id/);
+  parseTrustedBotIds('a\n::error::x', (w) => warnings.push(w));
+  assert.doesNotMatch(warnings[1], /\n/, 'a control character never reaches the workflow log');
 });
 
 test('an empty input trusts no bot', () => {
@@ -25,6 +27,9 @@ test('only a listed Bot, commenting on its own pull request, is trusted', () => 
   assert.equal(isTrustedBotReview(bot({ user: { type: 'Bot', id: 1 } }), ids, own), false);
   assert.equal(isTrustedBotReview(bot({ user: { type: 'Bot' } }), ids, own), false);
   assert.equal(isTrustedBotReview(bot({ state: 'APPROVED' }), ids, own), false);
+  assert.equal(isTrustedBotReview(bot({ state: 'CHANGES_REQUESTED' }), ids, own), false);
+  assert.equal(isTrustedBotReview(bot({ state: 'PENDING' }), ids, own), false);
+  assert.equal(isTrustedBotReview(bot(), ids, { user: null }), false, 'a pull request whose author was deleted');
   assert.equal(isTrustedBotReview(bot(), ids, { user: { id: 42 } }), false, 'a pull request a person opened');
   assert.equal(isTrustedBotReview(bot(), ids, undefined), false);
   assert.equal(isTrustedBotReview({}, ids, own), false);

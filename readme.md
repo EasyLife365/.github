@@ -208,9 +208,10 @@ whether their membership is public. A third route is a GitHub App bot account li
 user id in the `trusted-review-bot-ids` input (default: `easylife-agents[bot]`, which runs the agent
 review loop, EasyLife365/.github-private#609); an empty value trusts no bot. Such a marker counts only
 in a comment review (never an approval) on a pull request the same bot opened, and the status then
-reads *Agent loop ran* instead of *Reviewed*. That app also writes
-the code of agent pull requests, so its marker shows that the agent loop ran, not that someone
-independent reviewed: on those pull requests the required human approval is the gate. A pull request author *may* satisfy it
+reads *Agent loop ran* instead of *Reviewed* (a person's marker, when there is one, is named
+first). That app also writes the code of agent pull requests, so its marker shows that the agent
+loop ran, not that someone independent reviewed: on those pull requests the required human
+approval is the gate. A pull request author *may* satisfy it
 on their own pull request — running `/el-review` before asking anyone to look is a good habit and
 banning it would only discourage it — but the status names who posted it, so an approver sees a
 self-review and can re-run it. The human approval is a separate person regardless; GitHub
