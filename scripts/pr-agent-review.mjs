@@ -77,6 +77,10 @@ const cfg = {
   statusContext: (env.INPUT_STATUS_CONTEXT || 'agent-review').trim(),
   exemptAuthors: (env.INPUT_EXEMPT_AUTHORS || 'dependabot[bot],renovate[bot]')
     .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+  // Bot accounts of GitHub Apps whose review markers count, by numeric user id (a bot's id, unlike its
+  // display name, never changes and cannot be taken by anyone else). Default: easylife-agents[bot].
+  trustedReviewBotIds: new Set((env.INPUT_TRUSTED_REVIEW_BOT_IDS ?? '329893983')
+    .split(',').map((s) => s.trim()).filter((s) => /^[0-9]+$/.test(s))),
 };
 
 if (!cfg.prNumber && cfg.mergeGroupHeadRef) {
@@ -302,6 +306,12 @@ if (cfg.exemptAuthors.includes(author)) {
 // separate person either way, which GitHub enforces.
 const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
+// THE AGENTS APP (EasyLife365/.github-private#609, owner decision 2026-12-03). The agent review loop
+// runs as the EasyLife Agents app: it opens the draft and posts the review, the marker and the
+// resolutions. Its bot account is trusted by id (trustedReviewBotIds). The same app writes the code,
+// so a marker from it shows that the agent loop ran, not that someone independent reviewed: the
+// required human approval is the gate. The status names the app as who posted the marker.
+
 // author_association is NOT a reliable statement of standing when read with github.token. The
 // token is an app installation, not an org member, so GitHub reports a PRIVATE org member as
 // CONTRIBUTOR (or NONE) to it, even when that person is an org admin. Their review then looked
@@ -378,11 +388,15 @@ for (const review of reviews) {
     all.push(entry);
     continue;
   }
+  if (review.user?.type === 'Bot' && cfg.trustedReviewBotIds.has(String(review.user?.id))) {
+    all.push(entry);
+    continue;
+  }
   const hasMarker = MARKER.test(review.body || '');
   MARKER.lastIndex = 0;
   if (!hasMarker) continue;
-  // Only a person is looked up. An app's bot login is never trusted by this route, so that does
-  // not depend on how the permission endpoint treats one.
+  // Only a person is looked up. An app's bot login is never trusted by this route (only by id above),
+  // so that does not depend on how the permission endpoint treats one.
   if (review.user?.type === 'User' && (await hasWriteAccess(entry.by))) all.push(entry);
   else untrusted.push(entry);
 }
