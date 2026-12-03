@@ -240,6 +240,7 @@ jobs:
           [ -n "$HEAD" ] && scope+=(--branch "$(git rev-parse "$HEAD")")
           echo "Findings: count, detector, state, path, line, commit. A path that only looks like a secret goes into .trufflehogignore on the default branch."
           # ARGS is one --exclude-paths=<file> option or empty, so it is left unquoted on purpose.
+          # shellcheck disable=SC2086
           docker run --rm -v "$PWD":/tmp -w /tmp ghcr.io/trufflesecurity/trufflehog:latest \
             git file:///tmp/ "${scope[@]}" --no-update --json --results=verified,unknown $ARGS 2>/dev/null \
             | jq -r 'select(.SourceMetadata.Data.Git != null) | .SourceMetadata.Data.Git as $g | [.DetectorName, (if .Verified then "verified" else "unverified" end), $g.file, ("line " + ($g.line | tostring)), $g.commit[0:8]] | @tsv' \
