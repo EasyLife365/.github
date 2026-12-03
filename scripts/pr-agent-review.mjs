@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // EasyLife 365 agent-review check.
 //
-// Verifies that a Claude review exists FOR THIS PULL REQUEST, posted as a REVIEW by
-// someone with write standing. It does not read the
-// review, judge it, or care what it found -- the judgement lives in the review itself, posted
-// by the /el-review skill in the approver's own session. This only answers "did one happen".
+// Verifies that a Claude review exists FOR THIS PULL REQUEST, posted as a REVIEW by someone with
+// write standing or by a trusted review bot (the EasyLife Agents app, which runs the agent review
+// loop). It does not read the review, judge it, or care what it found -- the judgement lives in the
+// review itself, posted by the /el-review skill. This only answers "did one happen".
 //
 // The approval rule it enforces one half of:
 //
@@ -65,6 +65,7 @@ const PR_NUMBER_IN_REF = /\/pr-(\d+)-[0-9a-f]+$/;
 
 import { appendFileSync } from 'node:fs';
 import { isDependencyOnlyChange, commitsAreTrusted, COMMITS_CAP } from './lib/dependency-only.mjs';
+import { parseTrustedBotIds, isTrustedBotReview } from './lib/review-trust.mjs';
 
 const env = process.env;
 
@@ -77,6 +78,11 @@ const cfg = {
   statusContext: (env.INPUT_STATUS_CONTEXT || 'agent-review').trim(),
   exemptAuthors: (env.INPUT_EXEMPT_AUTHORS || 'dependabot[bot],renovate[bot]')
     .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+  // Bot accounts of GitHub Apps whose review markers count, by numeric user id (see lib/review-trust.mjs).
+  // Default: easylife-agents[bot]. An empty string (unlike the settings above) trusts no bot: it is the
+  // way a caller opts out.
+  trustedReviewBotIds: parseTrustedBotIds(env.INPUT_TRUSTED_REVIEW_BOT_IDS ?? '329893983',
+    (w) => console.warn(`::warning::${w}`)),
 };
 
 if (!cfg.prNumber && cfg.mergeGroupHeadRef) {
@@ -213,6 +219,7 @@ function markersIn(text) {
 const pull = await api(`/repos/${owner}/${repo}/pulls/${cfg.prNumber}`);
 const headSha = pull.head.sha;
 const author = (pull.user?.login || '').toLowerCase();
+console.log(`Trusted review bot ids: ${[...cfg.trustedReviewBotIds].join(', ') || 'none'}.`);
 
 // Where the status is POSTED, as distinct from headSha (the pull request's real head, which the
 // reviewed commit is compared with below). Identical to headSha outside a merge queue -- see the
@@ -279,8 +286,8 @@ if (cfg.exemptAuthors.includes(author)) {
 
 // WHO IS ALLOWED TO SATISFY THIS CHECK
 //
-// Reviews only, and only from someone with write standing. Both restrictions exist because the
-// marker used to be accepted from any source by any author: pasting one line into an ordinary
+// Reviews only, and only from someone with write standing or a trusted review bot. Both
+// restrictions exist because the marker used to be accepted from any source by any author: pasting one line into an ordinary
 // pull request comment turned the check green with no review behind it.
 //
 // Issue comments are no longer read. That closes the trivial path, and it also settles a real
@@ -374,17 +381,29 @@ for (const review of reviews) {
     // review.
     sha: review.commit_id,
   };
-  if (TRUSTED_ASSOCIATIONS.has(review.author_association)) {
+  // THE AGENTS APP (EasyLife365/.github-private#609, owner decision 2026-12-03). The agent review
+  // loop runs as the EasyLife Agents app: it opens the draft and posts the review, the marker and the
+  // resolutions. Its bot account is trusted by id (trustedReviewBotIds), only in a comment review on a
+  // pull request it opened (lib/review-trust.mjs). The same app writes the code, so its marker shows
+  // that the agent loop ran, not that someone independent reviewed: the required human approval is
+  // the gate. A bot never takes the association route below, whatever association GitHub reports, so
+  // it cannot get around those limits.
+  if (isTrustedBotReview(review, cfg.trustedReviewBotIds, pull)) {
+    entry.agentLoop = true;
+    all.push(entry);
+    continue;
+  }
+  if (review.user?.type !== 'Bot' && TRUSTED_ASSOCIATIONS.has(review.author_association)) {
     all.push(entry);
     continue;
   }
   const hasMarker = MARKER.test(review.body || '');
   MARKER.lastIndex = 0;
   if (!hasMarker) continue;
-  // Only a person is looked up. An app's bot login is never trusted by this route, so that does
-  // not depend on how the permission endpoint treats one.
+  // Only a person is looked up. An app's bot login is never trusted by this route (only by id above),
+  // so that does not depend on how the permission endpoint treats one.
   if (review.user?.type === 'User' && (await hasWriteAccess(entry.by))) all.push(entry);
-  else untrusted.push(entry);
+  else untrusted.push({ ...entry, botType: review.user?.type === 'Bot' });
 }
 
 // Every trusted marker counts, whatever commit its review was recorded against. The one for the
@@ -403,7 +422,11 @@ for (const item of all) {
 
 if (markers.length > 0) {
   markers.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
-  const best = markers.find((marker) => marker.sha === headSha) || markers[0];
+  // A person's marker is described before the agent loop's, so a person who also reviewed is not
+  // hidden behind a newer loop marker.
+  const atHead = markers.filter((marker) => marker.sha === headSha);
+  const pick = (list) => list.find((marker) => !marker.agentLoop) || list[0];
+  const best = pick(atHead) || pick(markers);
   const detail = [best.model && `model ${best.model}`, best.effort && `effort ${best.effort}`,
     best.findings !== undefined && `${best.findings} finding(s)`].filter(Boolean).join(', ');
 
@@ -432,10 +455,12 @@ if (markers.length > 0) {
       : ` at ${String(best.sha).slice(0, 7)}, ${count} ${noun} since`;
   }
 
-  const summary = `Reviewed${who}${since}`;
+  // A bot marker shows that the agent loop ran on the app's own pull request, not that someone
+  // independent reviewed it, so the status does not say "Reviewed" for it.
+  const summary = `${best.agentLoop ? 'Agent loop ran' : 'Reviewed'}${who}${since}`;
   await postStatus(statusSha, 'success', detail ? `${summary} (${detail})` : summary);
   console.log(`Agent review found${who} for ${best.sha}${since ? `; head is ${headSha}${since}` : ''}${detail ? ` -- ${detail}` : ''}.`);
-  if (best.by && best.by.toLowerCase() === author) {
+  if (!best.agentLoop && best.by && best.by.toLowerCase() === author) {
     console.log('Note: the marker was posted by the pull request author. That is allowed, and the');
     console.log('status says so, so an approver can weigh it or re-run /el-review themselves.');
   }
@@ -465,7 +490,9 @@ console.warn(`::warning::${description}`);
 if (untrusted.length > 0) {
   console.warn(`::warning::Ignored ${untrusted.length} marker(s) from an author without write access.`);
   for (const item of untrusted) {
-    console.warn(`  - @${item.by || 'unknown'} (${item.association}) -- needs OWNER, MEMBER or COLLABORATOR, or write access to this repository`);
+    console.warn(item.botType
+      ? `  - @${item.by || 'unknown'} (bot) -- a bot's marker counts only when its id is listed in trusted-review-bot-ids, in a comment review, on a pull request it opened`
+      : `  - @${item.by || 'unknown'} (${item.association}) -- needs OWNER, MEMBER or COLLABORATOR, or write access to this repository`);
   }
   console.warn('');
 }
