@@ -34,7 +34,7 @@ permissions:
 jobs:
   unit-tests:
     runs-on: ubuntu-latest
-    # The EasyLife365-React suite takes 8 to 10 minutes (#197)
+    # 15 minutes: the EasyLife365-React suite takes 8 to 10 minutes and keeps growing (#197)
     timeout-minutes: 15
     env:
       LANG: en_US.UTF-8
