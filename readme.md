@@ -123,6 +123,37 @@ the package token from the tool and report steps (it is given to restore and ins
 policy, reporter and lister lockfile, which come from this repository at the workflow's own commit. The
 lister runs under Node 24 from a copy outside the scanned workspace.
 
+### React pipeline options
+
+Four opt-in inputs make a large React library's pull request CI faster without dropping a test. Each
+default keeps the behaviour from before they existed, so a caller that sets none of them sees no change.
+
+| Input | Workflow | Default | When set |
+|---|---|---|---|
+| `shards` | `ci_react_unit_tests.yml` | `'["1/1"]'` | One job per Vitest shard (`unit-tests (n/N)`); the final `unit-tests` job keeps the name of the required check and fails unless every shard passed |
+| `playwright-system-deps` | `ci_react_storybook_tests.yml` | `true` | `false` installs Chromium without `--with-deps`, so no apt mirror can stall a shard |
+| `storybook-build-once` | `ci_react_storybook_tests.yml` | `false` | `true` builds Storybook in one `build-storybook` job and every shard downloads that build; a failed build fails every shard, never skips it |
+| `dependency-cache` | the three above | `false` | `true` (Yarn only) restores `node_modules`, and Playwright's browsers in the Storybook job, and installs only on a miss |
+
+The shared workflows never save a cache (#155). A caller that sets `dependency-cache` seeds the entries
+from its default branch with a workflow of its own, under exactly these keys:
+
+```yaml
+- uses: actions/cache/save@v6
+  with:
+    path: node_modules
+    key: node-modules-${{ runner.os }}-<node-version input, e.g. 24.x>-${{ hashFiles('yarn.lock') }}
+- uses: actions/cache/save@v6
+  with:
+    path: ~/.cache/ms-playwright
+    key: playwright-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+```
+
+A pull request or merge-queue ref can read an entry its default branch saved, so there is one copy per
+lockfile instead of one per ref. A pull request that changes `yarn.lock` misses it and installs from
+cold. Skipping `yarn install` on a hit also skips the package's install scripts: set the input only when
+none of them is needed in CI.
+
 ### Versioning
 
 Every caller today references these workflows at `@main` — there is no version tag yet to pin

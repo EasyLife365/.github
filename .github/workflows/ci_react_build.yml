@@ -19,6 +19,11 @@ on:
         required: false
         type: string
         default: ''
+      dependency-cache:
+        description: Yarn only. Restore node_modules from the cache entry node-modules-<os>-<node-version>-<hash of yarn.lock>, which the caller seeds from its default branch, and install only on a miss. This workflow never saves a cache (#155).
+        required: false
+        type: boolean
+        default: false
     secrets:
       GITHUB_PACKAGE_TOKEN:
         required: false
@@ -86,7 +91,8 @@ jobs:
           persist-credentials: false
 
       # No package-manager cache: a PR or merge-queue ref cannot reuse another one's cache and push CI no longer
-      # seeds main, so every ref saved its own 1+ GB copy for no gain over a cold install (#155).
+      # seeds main, so every ref saved its own 1+ GB copy for no gain over a cold install (#155). The opt-in
+      # dependency-cache below only restores what the caller's default branch saved.
       - uses: actions/setup-node@v7
         env:
           GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
@@ -100,8 +106,18 @@ jobs:
         if: ${{ inputs.yarn }}
         run: npm install -g yarn@1
 
+      # Read-only and exact: a pull request or merge-queue ref saves nothing (#155), and a lockfile the
+      # caller's default branch has not seeded misses and installs from cold.
+      - name: Restore node_modules
+        id: node-modules
+        if: ${{ inputs.yarn && inputs.dependency-cache }}
+        uses: actions/cache/restore@v6
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ inputs.node-version }}-${{ hashFiles('yarn.lock') }}
+
       - name: Install dependencies
-        if: ${{ inputs.yarn }}
+        if: ${{ inputs.yarn && steps.node-modules.outputs.cache-hit != 'true' }}
         run: yarn install --frozen-lockfile
         env:
           GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
