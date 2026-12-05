@@ -23,11 +23,26 @@ on:
         required: false
         type: string
         default: ''
+      playwright-system-deps:
+        description: Install Chromium's system libraries and fonts with apt (playwright install --with-deps), as before. false installs only the browser; the runner image already ships its libraries, and apt mirror stalls no longer hold the shard.
+        required: false
+        type: boolean
+        default: true
+      storybook-build-once:
+        description: Build Storybook in one job and give the build to every shard, instead of building it again in each shard. The shards keep their names, so required checks do not change.
+        required: false
+        type: boolean
+        default: false
+      dependency-cache:
+        description: Yarn only. Restore node_modules (node-modules-<os>-<node-version>-<hash of yarn.lock>) and the Playwright browsers (playwright-<os>-<hash of yarn.lock>) from cache entries the caller seeds from its default branch, before yarn install --frozen-lockfile, which then has nothing to do. Requires GITHUB_PACKAGE_TOKEN_READONLY and then uses it in every step, because a restored node_modules is not checked against yarn.lock. This workflow never saves a cache (#155).
+        required: false
+        type: boolean
+        default: false
     secrets:
       GITHUB_PACKAGE_TOKEN:
         required: false
       GITHUB_PACKAGE_TOKEN_READONLY:
-        description: 'A read:packages-only token, used instead of GITHUB_PACKAGE_TOKEN whenever checkout-ref is set -- that path installs real, unreviewed Dependabot/Renovate content, and npm/yarn install can run arbitrary postinstall scripts from it, which should never be able to reach a credential that can also publish. Optional: falls back to GITHUB_PACKAGE_TOKEN if not provided, so an existing caller with no readonly token configured keeps working exactly as before, just without this extra separation until it adds one.'
+        description: 'A read:packages-only token, used instead of GITHUB_PACKAGE_TOKEN whenever checkout-ref or dependency-cache is set (dependency-cache requires it: restored node_modules is not checked against yarn.lock, so it must never run next to a token that can publish) -- the checkout-ref path installs real, unreviewed Dependabot/Renovate content, and npm/yarn install can run arbitrary postinstall scripts from it, which should never be able to reach a credential that can also publish. Optional: falls back to GITHUB_PACKAGE_TOKEN if not provided, so an existing caller with no readonly token configured keeps working exactly as before, just without this extra separation until it adds one.'
         required: false
 
 permissions:
@@ -36,8 +51,126 @@ permissions:
   pull-requests: write
 
 jobs:
+  build-storybook:
+    if: ${{ inputs.storybook-build-once }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+      NODE_OPTIONS: --max-old-space-size=4096
+
+    steps:
+      # See the same steps in storybook-tests below.
+      - name: Require the read-only package token for dependency-cache
+        if: ${{ inputs.dependency-cache }}
+        env:
+          READONLY_TOKEN_SET: ${{ secrets.GITHUB_PACKAGE_TOKEN_READONLY != '' }}
+        run: |
+          if [ "$READONLY_TOKEN_SET" != true ]; then
+            echo "::error::dependency-cache needs the GITHUB_PACKAGE_TOKEN_READONLY secret."
+            exit 1
+          fi
+
+      # The same gate as in storybook-tests below: see the comment there.
+      - name: Refuse checkout-ref for anyone but an allow-listed bot
+        if: ${{ inputs.checkout-ref != '' }}
+        shell: bash
+        env:
+          CHECKOUT_REF: ${{ inputs.checkout-ref }}
+          EVENT_NAME: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          is_bot() { [ "$1" = 'dependabot[bot]' ] || [ "$1" = 'renovate[bot]' ]; }
+          # Only GitHub-made values (event name, logins, repository names) are printed, never
+          # checkout-ref itself, so the message cannot carry a workflow command.
+          reason=''
+          if [ "$EVENT_NAME" != 'pull_request_target' ]; then
+            reason="the event is $EVENT_NAME, not pull_request_target"
+          elif ! is_bot "$PR_AUTHOR"; then
+            reason="the pull request was opened by '$PR_AUTHOR', not by dependabot[bot] or renovate[bot]"
+          elif ! is_bot "$ACTOR"; then
+            reason="the event was caused by '$ACTOR', not by dependabot[bot] or renovate[bot]"
+          elif [ "$PR_HEAD_REPO" != "$REPOSITORY" ]; then
+            reason="the pull request branch lives in '$PR_HEAD_REPO', not in '$REPOSITORY'"
+          elif [ "$CHECKOUT_REF" != "$PR_HEAD_SHA" ]; then
+            reason='checkout-ref is not the head commit of the pull request'
+          fi
+          if [ -n "$reason" ]; then
+            echo "::error::Refusing to check out checkout-ref: $reason."
+            exit 1
+          fi
+          echo "checkout-ref accepted: the head commit of a pull request opened by $PR_AUTHOR in $REPOSITORY."
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.checkout-ref || github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        env:
+          GITHUB_PACKAGE_TOKEN: ${{ ((inputs.checkout-ref != '' || inputs.dependency-cache) && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ ((inputs.checkout-ref != '' || inputs.dependency-cache) && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
+        with:
+          node-version: ${{ inputs.node-version }}
+          registry-url: 'https://npm.pkg.github.com'
+          scope: '@easylife365'
+
+      - name: Install Yarn v1
+        if: ${{ inputs.yarn }}
+        run: npm install -g yarn@1
+
+      - name: Restore node_modules
+        if: ${{ inputs.yarn && inputs.dependency-cache }}
+        uses: actions/cache/restore@v6
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ inputs.node-version }}-${{ hashFiles('yarn.lock') }}
+
+      - name: Install dependencies
+        if: ${{ inputs.yarn }}
+        run: yarn install --frozen-lockfile
+        env:
+          GITHUB_PACKAGE_TOKEN: ${{ ((inputs.checkout-ref != '' || inputs.dependency-cache) && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
+
+      - name: Build Storybook
+        if: ${{ inputs.yarn }}
+        run: yarn storybook:export
+        env:
+          GITHUB_PACKAGE_TOKEN: ${{ ((inputs.checkout-ref != '' || inputs.dependency-cache) && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
+
+      - name: Install dependencies
+        if: ${{ !inputs.yarn }}
+        run: npm ci
+        env:
+          GITHUB_PACKAGE_TOKEN: ${{ ((inputs.checkout-ref != '' || inputs.dependency-cache) && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
+
+      - name: Build Storybook
+        if: ${{ !inputs.yarn }}
+        run: npm run storybook:export
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: storybook-static
+          path: storybook-static
+          if-no-files-found: error
+          # Long enough for a "Re-run failed jobs" the next working day; a full re-run replaces it.
+          retention-days: 3
+          overwrite: true
+
   storybook-tests:
     name: storybook-tests (${{ matrix.storybook-shard }})
+    needs: build-storybook
+    # Runs when build-storybook was skipped (storybook-build-once is false) and also when it failed:
+    # GitHub counts a skipped required check as passed, so a failed build must fail every shard below.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -51,6 +184,30 @@ jobs:
       STORYBOOK_SHARD: ${{ matrix.storybook-shard }}
 
     steps:
+      # A restored node_modules is not checked against yarn.lock, and a pull_request_target run of
+      # Dependabot or Renovate code can write cache entries in the default branch's scope (#199), so it
+      # must never run next to a token that can publish: dependency-cache runs every step with the
+      # read-only token and refuses to start without it.
+      - name: Require the read-only package token for dependency-cache
+        if: ${{ inputs.dependency-cache }}
+        env:
+          READONLY_TOKEN_SET: ${{ secrets.GITHUB_PACKAGE_TOKEN_READONLY != '' }}
+        run: |
+          if [ "$READONLY_TOKEN_SET" != true ]; then
+            echo "::error::dependency-cache needs the GITHUB_PACKAGE_TOKEN_READONLY secret."
+            exit 1
+          fi
+
+      - name: Check that the Storybook build passed
+        if: ${{ inputs.storybook-build-once }}
+        env:
+          BUILD_RESULT: ${{ needs.build-storybook.result }}
+        run: |
+          if [ "$BUILD_RESULT" != success ]; then
+            echo "::error::The build-storybook job did not pass (result: $BUILD_RESULT)."
+            exit 1
+          fi
+
       # checkout-ref makes this job check out a pull request's own code in a pull_request_target
       # run, which holds secrets, so it is accepted only for a bot's own pull request. github.actor
       # alone does not prove that: it is whoever caused the event, which an outsider can arrange to be
@@ -102,11 +259,12 @@ jobs:
           persist-credentials: false
 
       # No package-manager cache: a PR or merge-queue ref cannot reuse another one's cache and push CI no longer
-      # seeds main, so every ref saved its own 1+ GB copy for no gain over a cold install (#155).
+      # seeds main, so every ref saved its own 1+ GB copy for no gain over a cold install (#155). The opt-in
+      # dependency-cache below only restores what the caller's default branch saved.
       - uses: actions/setup-node@v7
         env:
-          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
+          GITHUB_PACKAGE_TOKEN: ${{ ((inputs.checkout-ref != '' || inputs.dependency-cache) && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ ((inputs.checkout-ref != '' || inputs.dependency-cache) && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
         with:
           node-version: ${{ inputs.node-version }}
           registry-url: 'https://npm.pkg.github.com'
@@ -116,43 +274,72 @@ jobs:
         if: ${{ inputs.yarn }}
         run: npm install -g yarn@1
 
+      # Exact keys, no restore-keys: a lockfile the caller's default branch has not seeded installs from cold.
+      - name: Restore node_modules
+        if: ${{ inputs.yarn && inputs.dependency-cache }}
+        uses: actions/cache/restore@v6
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ inputs.node-version }}-${{ hashFiles('yarn.lock') }}
+
+      - name: Restore Playwright browsers
+        if: ${{ inputs.yarn && inputs.dependency-cache }}
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+
+      # Also after a cache hit: --frozen-lockfile still fails a package.json that yarn.lock does not match.
+      # It does not re-check a restored node_modules: Yarn trusts the .yarn-integrity inside it.
       - name: Install dependencies
         if: ${{ inputs.yarn }}
         run: yarn install --frozen-lockfile
         env:
-          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
+          GITHUB_PACKAGE_TOKEN: ${{ ((inputs.checkout-ref != '' || inputs.dependency-cache) && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
 
       - name: Install Playwright
         if: ${{ inputs.yarn }}
-        run: yarn playwright install chromium --with-deps
+        run: |
+          if [ "$SYSTEM_DEPS" = true ]; then yarn playwright install chromium --with-deps; else yarn playwright install chromium; fi
         env:
-          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
+          SYSTEM_DEPS: ${{ inputs.playwright-system-deps }}
+          GITHUB_PACKAGE_TOKEN: ${{ ((inputs.checkout-ref != '' || inputs.dependency-cache) && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
 
       - name: Build Storybook
-        if: ${{ inputs.yarn }}
+        if: ${{ inputs.yarn && !inputs.storybook-build-once }}
         run: yarn storybook:export
         env:
-          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
-
-      - name: Serve Storybook and run tests
-        if: ${{ inputs.yarn }}
-        run: yarn test:ci-storybook
-        env:
-          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
+          GITHUB_PACKAGE_TOKEN: ${{ ((inputs.checkout-ref != '' || inputs.dependency-cache) && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
 
       - name: Install dependencies
         if: ${{ !inputs.yarn }}
         run: npm ci
         env:
-          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
+          GITHUB_PACKAGE_TOKEN: ${{ ((inputs.checkout-ref != '' || inputs.dependency-cache) && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
 
       - name: Install Playwright
         if: ${{ !inputs.yarn }}
-        run: npx playwright install chromium --with-deps
+        run: |
+          if [ "$SYSTEM_DEPS" = true ]; then npx playwright install chromium --with-deps; else npx playwright install chromium; fi
+        env:
+          SYSTEM_DEPS: ${{ inputs.playwright-system-deps }}
 
       - name: Build Storybook
-        if: ${{ !inputs.yarn }}
+        if: ${{ !inputs.yarn && !inputs.storybook-build-once }}
         run: npm run storybook:export
+
+      - name: Download the Storybook build
+        if: ${{ inputs.storybook-build-once }}
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: storybook-static
+          path: storybook-static
+
+      - name: Serve Storybook and run tests
+        if: ${{ inputs.yarn }}
+        run: yarn test:ci-storybook
+        env:
+          GITHUB_PACKAGE_TOKEN: ${{ ((inputs.checkout-ref != '' || inputs.dependency-cache) && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN }}
 
       - name: Serve Storybook and run tests
         if: ${{ !inputs.yarn }}

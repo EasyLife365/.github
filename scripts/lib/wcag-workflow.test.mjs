@@ -75,7 +75,7 @@ test('every copy of the checkout-ref gate is the same step: if, env and run', ()
   for (const f of readdirSync(workflows).filter((n) => n.endsWith('.yml'))) {
     for (const s of steps(join(workflows, f), GATE)) copies.push({ f, ...s });
   }
-  assert.equal(copies.length, 11, copies.map((c) => c.f).join(', '));
+  assert.equal(copies.length, 12, copies.map((c) => c.f).join(', '));
   for (const c of copies) assert.equal(c.text, copies[0].text, `${c.f} differs from ${copies[0].f}`);
   assert.doesNotMatch(copies[0].run, /\$\{\{/);
   assert.match(copies[0].text, /PR_AUTHOR: \$\{\{ github\.event\.pull_request\.user\.login \}\}/);
