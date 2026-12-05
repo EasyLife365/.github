@@ -133,10 +133,20 @@ default keeps the behaviour from before they existed, so a caller that sets none
 | `shards` | `ci_react_unit_tests.yml` | `'["1/1"]'` | One job per Vitest shard (`unit-tests (n/N)`); the final `unit-tests` job keeps the name of the required check and fails unless every shard passed |
 | `playwright-system-deps` | `ci_react_storybook_tests.yml` | `true` | `false` installs Chromium without `--with-deps`, so no apt mirror can stall a shard |
 | `storybook-build-once` | `ci_react_storybook_tests.yml` | `false` | `true` builds Storybook in one `build-storybook` job and every shard downloads that build; a failed build fails every shard, never skips it |
-| `dependency-cache` | the three above | `false` | `true` (Yarn only) restores `node_modules`, and Playwright's browsers in the Storybook job, and installs only on a miss |
+| `dependency-cache` | the three above | `false` | `true` (Yarn only) restores `node_modules`, and Playwright's browsers in the Storybook job, before `yarn install --frozen-lockfile`, which then has nothing to do; it needs the `GITHUB_PACKAGE_TOKEN_READONLY` secret |
 
-The shared workflows never save a cache (#155). A caller that sets `dependency-cache` seeds the entries
-from its default branch with a workflow of its own, under exactly these keys:
+**A restored `node_modules` is trusted, not checked.** `yarn install` verifies downloads against the
+hashes in `yarn.lock`; a restored folder skips that. Two rules follow:
+
+- **Every step runs with the read-only token.** With `dependency-cache`, the workflows use
+  `GITHUB_PACKAGE_TOKEN_READONLY` in every step and refuse to start without it, so code from the cache
+  never sits next to a token that can publish. Pass both secrets.
+- **Only the default branch writes the entries.** The shared workflows never save a cache (#155). A
+  pull request or merge-queue run can write only to its own ref's scope, which no other ref reads. A
+  `pull_request_target` run shares the default branch's scope; GitHub gives it a read-only cache token
+  by default (since 2026-06-26), so do not grant it more. The caller seeds the entries from its default
+  branch with a workflow of its own that deletes an existing entry before saving (entries cannot be
+  overwritten, so this is also how a bad entry is replaced), under exactly these keys:
 
 ```yaml
 - uses: actions/cache/save@v6
@@ -149,10 +159,10 @@ from its default branch with a workflow of its own, under exactly these keys:
     key: playwright-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
 ```
 
-A pull request or merge-queue ref can read an entry its default branch saved, so there is one copy per
-lockfile instead of one per ref. A pull request that changes `yarn.lock` misses it and installs from
-cold. Skipping `yarn install` on a hit also skips the package's install scripts: set the input only when
-none of them is needed in CI.
+Every ref reads the entry its default branch saved, so there is one copy per lockfile instead of one per
+ref. A pull request that changes `yarn.lock` misses it and installs from cold. On a hit,
+`yarn install --frozen-lockfile` still runs: it fails a `package.json` that `yarn.lock` does not match,
+and otherwise finds `node_modules` up to date.
 
 ### Versioning
 
