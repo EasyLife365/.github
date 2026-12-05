@@ -58,6 +58,20 @@ jobs:
       SHARD: ${{ matrix.shard }}
 
     steps:
+      # A restored node_modules is not checked against yarn.lock, and a pull_request_target run of
+      # Dependabot or Renovate code can write cache entries in the default branch's scope (#199), so it
+      # must never run next to a token that can publish: dependency-cache runs every step with the
+      # read-only token and refuses to start without it.
+      - name: Require the read-only package token for dependency-cache
+        if: ${{ inputs.dependency-cache }}
+        env:
+          READONLY_TOKEN_SET: ${{ secrets.GITHUB_PACKAGE_TOKEN_READONLY != '' }}
+        run: |
+          if [ "$READONLY_TOKEN_SET" != true ]; then
+            echo "::error::dependency-cache needs the GITHUB_PACKAGE_TOKEN_READONLY secret."
+            exit 1
+          fi
+
       # checkout-ref makes this job check out a pull request's own code in a pull_request_target
       # run, which holds secrets, so it is accepted only for a bot's own pull request. github.actor
       # alone does not prove that: it is whoever caused the event, which an outsider can arrange to be
@@ -124,20 +138,6 @@ jobs:
         if: ${{ inputs.yarn }}
         run: npm install -g yarn@1
 
-      # A restored node_modules is not checked against yarn.lock, and a pull_request_target run of
-      # Dependabot or Renovate code can write cache entries in the default branch's scope (#199), so it
-      # must never run next to a token that can publish: dependency-cache runs every step with the
-      # read-only token and refuses to start without it.
-      - name: Require the read-only package token for dependency-cache
-        if: ${{ inputs.dependency-cache }}
-        env:
-          READONLY_TOKEN_SET: ${{ secrets.GITHUB_PACKAGE_TOKEN_READONLY != '' }}
-        run: |
-          if [ "$READONLY_TOKEN_SET" != true ]; then
-            echo "::error::dependency-cache needs the GITHUB_PACKAGE_TOKEN_READONLY secret."
-            exit 1
-          fi
-
       # Exact key, no restore-keys: a lockfile the caller's default branch has not seeded installs from cold.
       - name: Restore node_modules
         if: ${{ inputs.yarn && inputs.dependency-cache }}
@@ -146,8 +146,8 @@ jobs:
           path: node_modules
           key: node-modules-${{ runner.os }}-${{ inputs.node-version }}-${{ hashFiles('yarn.lock') }}
 
-      # Also after a cache hit: --frozen-lockfile still fails a package.json that yarn.lock does not
-      # match, and on an up-to-date node_modules it does nothing.
+      # Also after a cache hit: --frozen-lockfile still fails a package.json that yarn.lock does not match.
+      # It does not re-check a restored node_modules: Yarn trusts the .yarn-integrity inside it.
       - name: Install dependencies
         if: ${{ inputs.yarn }}
         run: yarn install --frozen-lockfile
