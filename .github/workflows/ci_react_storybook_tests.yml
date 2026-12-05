@@ -89,6 +89,8 @@ jobs:
         run: |
           set -euo pipefail
           is_bot() { [ "$1" = 'dependabot[bot]' ] || [ "$1" = 'renovate[bot]' ]; }
+          # Only GitHub-made values (event name, logins, repository names) are printed, never
+          # checkout-ref itself, so the message cannot carry a workflow command.
           reason=''
           if [ "$EVENT_NAME" != 'pull_request_target' ]; then
             reason="the event is $EVENT_NAME, not pull_request_target"
