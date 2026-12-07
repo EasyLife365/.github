@@ -445,8 +445,8 @@ jobs:
   # checked out at the commit of this workflow file (see pr_compliance.yml for why job.workflow_sha
   # and not github.workflow_sha). Both tools are pinned: nuget-license by version below, and the
   # npm lister by tools/licence-checker/package-lock.json, installed with `npm ci --ignore-scripts`
-  # so its own dependencies cannot drift or run an install script. Dependabot tracks that directory;
-  # nuget-license has no manifest to track, so bump it here by hand.
+  # so its own dependencies cannot drift or run an install script (its overrides: readme.md, Tools).
+  # Dependabot tracks that directory; nuget-license has no manifest to track, so bump it here by hand.
   #
   # The package token is given to the restore and install steps only, and it is the read-only one
   # whenever it exists: these jobs only read packages, and the steps that run the tools and the

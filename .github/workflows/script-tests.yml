@@ -62,7 +62,7 @@ jobs:
             exit 1
           fi
           node "${lister}" --production --excludePrivatePackages --json --out listing.json
-          node -e 'const k = Object.keys(require("./listing.json")); if (k.join() !== "ms@2.1.3") { console.error("listed: " + k.join()); process.exit(1); } console.log("listed: " + k.join())'
+          node -e 'const l = require("./listing.json"); const k = Object.keys(l); if (k.join() !== "ms@2.1.3" || l["ms@2.1.3"].licenses !== "MIT") { console.error("listed: " + JSON.stringify(l)); process.exit(1); } console.log("listed: " + k.join() + " (MIT)")'
           npm install lodash@4.17.20 --save-prod --package-lock-only --no-audit --no-fund
           npm ci --ignore-scripts --no-audit --no-fund
           if npm audit --audit-level=high --omit=dev > /dev/null 2>&1; then
