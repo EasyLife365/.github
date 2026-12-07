@@ -588,7 +588,7 @@ jobs:
             </packageSources>
           </configuration>
           EOF
-          dotnet tool install nuget-license --version 4.0.18 --tool-path "${RUNNER_TEMP}/tools" --configfile "${RUNNER_TEMP}/nuget.config"
+          dotnet tool install nuget-license --version 4.0.19 --tool-path "${RUNNER_TEMP}/tools" --configfile "${RUNNER_TEMP}/nuget.config"
           # The tool's exit code is the number of packages it could not validate, and the listing is
           # complete either way: the verdict is made by the reporter below, from the policy file.
           # Passing the allowed list keeps the tool from dropping packages it cannot classify itself.

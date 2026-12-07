@@ -98,13 +98,16 @@ that is excluded but whose current licence is forbidden still raises a warning, 
 can change the licence.
 
 **Tools**, both pinned:
-- [nuget-license](https://github.com/sensslen/nuget-license) 4.0.18 for .NET (the whole graph, transitive
+- [nuget-license](https://github.com/sensslen/nuget-license) 4.0.19 for .NET (the whole graph, transitive
   included), pinned by version in the workflow and installed from nuget.org only. It has no manifest
   for Dependabot to track, so bump it by hand.
 - [license-checker-rseidelsohn](https://github.com/RSeidelsohn/license-checker-rseidelsohn) 5.0.1 for npm,
   pinned by `tools/licence-checker/package-lock.json` in this repository and installed with
   `npm ci --ignore-scripts`, so its own dependencies cannot drift or run a script. Dependabot tracks that
-  directory. It lists the installed `node_modules`, so it works the same for a yarn and an npm install. A
+  directory, and patch day checks it with `npm audit` every month. The `overrides` in its `package.json`
+  force tar 8.0.4, glob 14.0.8 and minimatch 11.0.10: every advisory fix for those packages is a major
+  above the range its parent (`@npmcli/arborist` and `pacote`) asks for, so Dependabot cannot propose it.
+  Remove an override once the lister's own dependency tree asks for the fixed version. It lists the installed `node_modules`, so it works the same for a yarn and an npm install. A
   repository with one `package.json` is listed for production dependencies only. A workspace (yarn or npm,
   detected by `workspaces` in the root `package.json`) is listed for everything installed, development
   tooling included, because the tool's `--production` reads only the root manifest and would miss packages

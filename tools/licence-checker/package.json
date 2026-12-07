@@ -4,5 +4,10 @@
   "description": "Pinned install of the npm licence lister used by the Security gate (security_gate.yml). Installed with npm ci --ignore-scripts; kept current by Dependabot.",
   "dependencies": {
     "license-checker-rseidelsohn": "5.0.1"
+  },
+  "overrides": {
+    "tar": "8.0.4",
+    "glob": "14.0.8",
+    "minimatch": "11.0.10"
   }
 }
