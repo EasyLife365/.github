@@ -1,8 +1,20 @@
 {
   "name": "licence-checker-tool",
   "private": true,
-  "description": "Pinned install of the npm licence lister used by the Security gate (security_gate.yml). Installed with npm ci --ignore-scripts; kept current by Dependabot.",
+  "description": "Pinned install of the npm licence lister used by the Security gate (security_gate.yml). Installed with npm ci --ignore-scripts; Dependabot keeps the lister current, the overrides are kept by patch day (see overridesNotes and readme.md, Tools).",
   "dependencies": {
     "license-checker-rseidelsohn": "5.0.1"
+  },
+  "overrides": {
+    "license-checker-rseidelsohn": {
+      "tar": "8.0.4",
+      "glob": "14.0.8",
+      "minimatch": "11.0.10"
+    }
+  },
+  "overridesNotes": {
+    "tar": "8.0.4 for the node-tar extraction advisories fixed by 8.0.2 to 8.0.4 (most High, for example GHSA-mhqm-9wj8-w7r4 and GHSA-7c32-79xj-j3jp). pacote and node-gyp ask for tar ^7, which has no fixed release. tar 8 breaks their extraction, which the lister never calls (it only reads node_modules): never copy this override to a tool that installs packages. 8.0.4 is still covered by seven node-tar advisories, all in archive parsing or encoding and so unreachable here: GHSA-q6pp-gp3x-fc7h and GHSA-5vw7-xqq4-x9hg (Moderate), GHSA-844h-fxvq-x544, GHSA-8282-h5g3-523j, GHSA-p4w4-63wp-74wq, GHSA-hjrx-998g-jwmr and GHSA-9pfw-68pj-348w (Low). 8.1.4 fixes all seven and meets the 7-day rule from 2026-12-13 (EasyLife365/.github#203). Remove when every parent asks for tar 8.1.4 or higher. Owner: the monthly patch day (its security lane).",
+    "glob": "14.0.8 for GHSA-3g3m-2fjr-6pw4, GHSA-qxr8-q827-836c, GHSA-c6wh-w8c3-cv3g and GHSA-hp5p-9wvv-f553. @npmcli/package-json, @npmcli/map-workspaces and cacache ask for glob ^13. Remove when every parent asks for glob 14.0.8 or higher. Owner: the monthly patch day (its security lane).",
+    "minimatch": "11.0.10 for GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4 (7.0.0 to 11.0.7) and GHSA-3924-r96c-gp9w (11.0.6 to 11.0.9). @npmcli/arborist, @npmcli/map-workspaces, ignore-walk and @tufjs/models ask for minimatch ^10. Remove when every parent asks for minimatch 11.0.10 or higher. Owner: the monthly patch day (its security lane)."
   }
 }

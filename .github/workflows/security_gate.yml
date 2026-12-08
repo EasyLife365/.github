@@ -445,8 +445,8 @@ jobs:
   # checked out at the commit of this workflow file (see pr_compliance.yml for why job.workflow_sha
   # and not github.workflow_sha). Both tools are pinned: nuget-license by version below, and the
   # npm lister by tools/licence-checker/package-lock.json, installed with `npm ci --ignore-scripts`
-  # so its own dependencies cannot drift or run an install script. Dependabot tracks that directory;
-  # nuget-license has no manifest to track, so bump it here by hand.
+  # so its own dependencies cannot drift or run an install script (its overrides: readme.md, Tools).
+  # Dependabot tracks that directory; nuget-license has no manifest to track, so bump it here by hand.
   #
   # The package token is given to the restore and install steps only, and it is the read-only one
   # whenever it exists: these jobs only read packages, and the steps that run the tools and the
@@ -588,7 +588,7 @@ jobs:
             </packageSources>
           </configuration>
           EOF
-          dotnet tool install nuget-license --version 4.0.18 --tool-path "${RUNNER_TEMP}/tools" --configfile "${RUNNER_TEMP}/nuget.config"
+          dotnet tool install nuget-license --version 4.0.19 --tool-path "${RUNNER_TEMP}/tools" --configfile "${RUNNER_TEMP}/nuget.config"
           # The tool's exit code is the number of packages it could not validate, and the listing is
           # complete either way: the verdict is made by the reporter below, from the policy file.
           # Passing the allowed list keeps the tool from dropping packages it cannot classify itself.

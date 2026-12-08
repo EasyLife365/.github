@@ -98,13 +98,23 @@ that is excluded but whose current licence is forbidden still raises a warning, 
 can change the licence.
 
 **Tools**, both pinned:
-- [nuget-license](https://github.com/sensslen/nuget-license) 4.0.18 for .NET (the whole graph, transitive
+- [nuget-license](https://github.com/sensslen/nuget-license) 4.0.19 for .NET (the whole graph, transitive
   included), pinned by version in the workflow and installed from nuget.org only. It has no manifest
-  for Dependabot to track, so bump it by hand.
+  for Dependabot to track, so bump it by hand. From 4.0.19 it runs on the .NET 10 SDK or later
+  (the gate's `dotnet-version` default is 10.x).
 - [license-checker-rseidelsohn](https://github.com/RSeidelsohn/license-checker-rseidelsohn) 5.0.1 for npm,
   pinned by `tools/licence-checker/package-lock.json` in this repository and installed with
   `npm ci --ignore-scripts`, so its own dependencies cannot drift or run a script. Dependabot tracks that
-  directory. It lists the installed `node_modules`, so it works the same for a yarn and an npm install. A
+  directory for the lister itself; patch day checks the whole tree with `npm audit` every month.
+  The `overrides` in its `package.json`, scoped under the lister, force tar, glob and minimatch to fixed
+  releases: each fix is a major above the range the lister's npm dependencies ask for, so Dependabot cannot
+  propose it. `overridesNotes` next to them names the advisories, the parents and when each override goes.
+  A Dependabot bump of the lister does not remove one: patch day checks each, and removes it only when every
+  parent asks for the fixed version. To move an override, edit its version and run `npm install --ignore-scripts`
+  in that directory. tar 8 breaks package extraction in pacote and node-gyp, which the lister never calls; the
+  override is not safe for a tool that installs packages.
+
+  It lists the installed `node_modules`, so it works the same for a yarn and an npm install. A
   repository with one `package.json` is listed for production dependencies only. A workspace (yarn or npm,
   detected by `workspaces` in the root `package.json`) is listed for everything installed, development
   tooling included, because the tool's `--production` reads only the root manifest and would miss packages
