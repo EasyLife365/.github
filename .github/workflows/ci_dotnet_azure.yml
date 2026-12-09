@@ -189,6 +189,20 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
+      # The lane goes into names and into the summary title, which test-summary.mjs prints at the
+      # start of a log line, where "::" would start a workflow command: so hold it to what the input
+      # description says. The value is not echoed.
+      - name: Check the lane name
+        if: ${{ inputs.lane != '' }}
+        shell: bash
+        env:
+          LANE: ${{ inputs.lane }}
+        run: |
+          if [[ ! "$LANE" =~ ^[A-Za-z0-9-]+$ ]]; then
+            echo "::error::The lane input accepts only letters, digits and hyphens."
+            exit 1
+          fi
+
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
