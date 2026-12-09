@@ -23,6 +23,12 @@ on:
         type: boolean
         default: false
 
+      lane:
+        description: 'Name of a test lane, for a caller that calls this workflow more than once in one run, each call with its own test filter. It goes into the job name, the test-results artifact, the summary title and the published check, so the calls do not overwrite each other. Letters, digits and hyphens, written as a literal in the caller. Leave empty for a single call: every name stays as before.'
+        required: false
+        type: string
+        default: ''
+
       dotnet-version:
         required: false
         type: string
@@ -172,6 +178,9 @@ permissions:
 
 jobs:
   run-tests:
+    # With no lane the name is the job id, as before, so a required check such as
+    # "<caller job> / run-tests" keeps matching.
+    name: ${{ inputs.lane != '' && format('run-tests ({0})', inputs.lane) || 'run-tests' }}
     if: ${{ !inputs.skip }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # Pinned, not ubuntu-latest: that label moved to 26.04, and packages.microsoft.com has no
@@ -180,6 +189,22 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
+      # The lane goes into names and into the summary title, which test-summary.mjs prints at the
+      # start of a log line, where "::" would start a workflow command: so hold it to what the input
+      # description says. The value is not echoed, and the always() steps below that use it do not
+      # run when this check failed.
+      - name: Check the lane name
+        id: lane-check
+        if: ${{ inputs.lane != '' }}
+        shell: bash
+        env:
+          LANE: ${{ inputs.lane }}
+        run: |
+          if [[ ! "$LANE" =~ ^[A-Za-z0-9-]+$ ]]; then
+            echo "::error::The lane input accepts only letters, digits and hyphens."
+            exit 1
+          fi
+
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -486,7 +511,7 @@ jobs:
       # at all about which test failed, and the only route to the answer is opening the log and
       # scrolling past restore, build and setup.
       - name: Checkout shared test summary script
-        if: ${{ always() && inputs.run-tests }}
+        if: ${{ always() && inputs.run-tests && steps.lane-check.outcome != 'failure' }}
         uses: actions/checkout@v7
         with:
           repository: EasyLife365/.github
@@ -506,20 +531,21 @@ jobs:
             scripts/test-summary.mjs
 
       - name: Summarise test results
-        if: ${{ always() && inputs.run-tests }}
+        if: ${{ always() && inputs.run-tests && steps.lane-check.outcome != 'failure' }}
         shell: bash
         env:
-          TITLE: ${{ inputs.project-name != '' && inputs.project-name || github.event.repository.name }}
+          TITLE: ${{ format('{0}{1}', inputs.project-name != '' && inputs.project-name || github.event.repository.name, inputs.lane != '' && format(' ({0})', inputs.lane) || '') }}
         run: |
           node .shared-github/scripts/test-summary.mjs ./TestResults --title "$TITLE"
 
       # Keep the TRX. It is what makes two runs comparable -- which tests were executed then and
       # are not now -- and after the run the logs alone cannot answer that.
       - name: Upload test results
-        if: ${{ always() && inputs.run-tests }}
+        if: ${{ always() && inputs.run-tests && steps.lane-check.outcome != 'failure' }}
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: test-results-${{ github.job }}-${{ github.run_attempt }}
+          # github.job is this file's job id in every call, so a lane keeps two calls' names apart.
+          name: test-results-${{ github.job }}${{ inputs.lane != '' && format('-{0}', inputs.lane) || '' }}-${{ github.run_attempt }}
           path: TestResults/*.trx
           retention-days: 14
           if-no-files-found: ignore
@@ -530,12 +556,13 @@ jobs:
       # if-no-files-found on the action's own `files` glob handles the case where none were written.
       - name: Publish test results
         uses: EnricoMi/publish-unit-test-result-action@v2
-        if: ${{ always() && inputs.run-tests }}
+        if: ${{ always() && inputs.run-tests && steps.lane-check.outcome != 'failure' }}
         continue-on-error: true
         with:
           files: |
             TestResults/*.trx
           action_fail: false
+          check_name: ${{ inputs.lane != '' && format('Test Results ({0})', inputs.lane) || 'Test Results' }}
 
       - name: Upload artifacts
         if: ${{ inputs.upload-artifacts }}
