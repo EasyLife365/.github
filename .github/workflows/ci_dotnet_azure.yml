@@ -23,6 +23,12 @@ on:
         type: boolean
         default: false
 
+      lane:
+        description: 'Name of a test lane, for a caller that calls this workflow more than once in one run, each call with its own test filter. It goes into the job name, the test-results artifact, the summary title and the published check, so the calls do not overwrite each other. Letters, digits and hyphens, written as a literal in the caller. Leave empty for a single call: every name stays as before.'
+        required: false
+        type: string
+        default: ''
+
       dotnet-version:
         required: false
         type: string
@@ -172,6 +178,9 @@ permissions:
 
 jobs:
   run-tests:
+    # With no lane the name is the job id, as before, so a required check such as
+    # "<caller job> / run-tests" keeps matching.
+    name: ${{ inputs.lane != '' && format('run-tests ({0})', inputs.lane) || 'run-tests' }}
     if: ${{ !inputs.skip }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # Pinned, not ubuntu-latest: that label moved to 26.04, and packages.microsoft.com has no
@@ -509,7 +518,7 @@ jobs:
         if: ${{ always() && inputs.run-tests }}
         shell: bash
         env:
-          TITLE: ${{ inputs.project-name != '' && inputs.project-name || github.event.repository.name }}
+          TITLE: ${{ format('{0}{1}', inputs.project-name != '' && inputs.project-name || github.event.repository.name, inputs.lane != '' && format(' ({0})', inputs.lane) || '') }}
         run: |
           node .shared-github/scripts/test-summary.mjs ./TestResults --title "$TITLE"
 
@@ -519,7 +528,8 @@ jobs:
         if: ${{ always() && inputs.run-tests }}
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: test-results-${{ github.job }}-${{ github.run_attempt }}
+          # github.job is this file's job id in every call, so a lane keeps two calls' names apart.
+          name: test-results-${{ github.job }}${{ inputs.lane != '' && format('-{0}', inputs.lane) || '' }}-${{ github.run_attempt }}
           path: TestResults/*.trx
           retention-days: 14
           if-no-files-found: ignore
@@ -536,6 +546,7 @@ jobs:
           files: |
             TestResults/*.trx
           action_fail: false
+          check_name: ${{ inputs.lane != '' && format('Test Results ({0})', inputs.lane) || 'Test Results' }}
 
       - name: Upload artifacts
         if: ${{ inputs.upload-artifacts }}
