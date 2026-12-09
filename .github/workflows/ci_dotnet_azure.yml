@@ -191,8 +191,10 @@ jobs:
     steps:
       # The lane goes into names and into the summary title, which test-summary.mjs prints at the
       # start of a log line, where "::" would start a workflow command: so hold it to what the input
-      # description says. The value is not echoed.
+      # description says. The value is not echoed, and the always() steps below that use it do not
+      # run when this check failed.
       - name: Check the lane name
+        id: lane-check
         if: ${{ inputs.lane != '' }}
         shell: bash
         env:
@@ -509,7 +511,7 @@ jobs:
       # at all about which test failed, and the only route to the answer is opening the log and
       # scrolling past restore, build and setup.
       - name: Checkout shared test summary script
-        if: ${{ always() && inputs.run-tests }}
+        if: ${{ always() && inputs.run-tests && steps.lane-check.outcome != 'failure' }}
         uses: actions/checkout@v7
         with:
           repository: EasyLife365/.github
@@ -529,7 +531,7 @@ jobs:
             scripts/test-summary.mjs
 
       - name: Summarise test results
-        if: ${{ always() && inputs.run-tests }}
+        if: ${{ always() && inputs.run-tests && steps.lane-check.outcome != 'failure' }}
         shell: bash
         env:
           TITLE: ${{ format('{0}{1}', inputs.project-name != '' && inputs.project-name || github.event.repository.name, inputs.lane != '' && format(' ({0})', inputs.lane) || '') }}
@@ -539,7 +541,7 @@ jobs:
       # Keep the TRX. It is what makes two runs comparable -- which tests were executed then and
       # are not now -- and after the run the logs alone cannot answer that.
       - name: Upload test results
-        if: ${{ always() && inputs.run-tests }}
+        if: ${{ always() && inputs.run-tests && steps.lane-check.outcome != 'failure' }}
         uses: actions/upload-artifact@v7.0.2
         with:
           # github.job is this file's job id in every call, so a lane keeps two calls' names apart.
@@ -554,7 +556,7 @@ jobs:
       # if-no-files-found on the action's own `files` glob handles the case where none were written.
       - name: Publish test results
         uses: EnricoMi/publish-unit-test-result-action@v2
-        if: ${{ always() && inputs.run-tests }}
+        if: ${{ always() && inputs.run-tests && steps.lane-check.outcome != 'failure' }}
         continue-on-error: true
         with:
           files: |
