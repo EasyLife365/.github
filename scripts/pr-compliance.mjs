@@ -25,6 +25,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, existsSync, appendFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { isValidBranchName, branchNameMessage } from './lib/branch-name.mjs';
+import { RULE_COPY_PATH, refusedCopyChanges } from './lib/rule-copies.mjs';
 
 const env = process.env;
 
@@ -526,6 +527,72 @@ if (
           );
         }
       }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 10. Generated rule copies
+//
+// A failure. A .claude/rules/<name>.md file that carries the rule-copy marker is a copy of
+// EasyLife365/.github-private project-rules/<name>.md, written there by Sync-RuleCopies.ps1 as the
+// EasyLife Agents app on a rule-copies/ branch with one commit (.github-private#663). An edit anywhere
+// else is lost at the next sync, and it is how the copies drifted before; the fix belongs in the source.
+// Deleted files count too (removing a copy, or its marker, is a change to it), and the files are listed
+// here without rename detection, so moving a copy away is seen as deleting it. It is a drift guard, not
+// an authorization control (scripts/lib/rule-copies.mjs says why). On merge_group there is no author or
+// branch: the pull request already passed this on pull_request, so it is skipped there.
+
+const gitText = (args) => {
+  try {
+    return execFileSync('git', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    return null;
+  }
+};
+
+const RULE_COPY_MESSAGES = {
+  edited: (path, name) =>
+    `${path} is a generated copy of project-rules/${name} in EasyLife365/.github-private. Revert this change here, ` +
+    'make it in the source there and release the plugin: Sync-RuleCopies.ps1 then opens a pull request that updates ' +
+    'the copy in every repository that carries it. To retire a copy, remove it from config/rule-copies.json in ' +
+    '.github-private; the next sync removes it here.',
+  'sync-commits': (path) =>
+    `${path}: a pull request from a rule-copies/ branch must carry only the one commit Sync-RuleCopies.ps1 made. ` +
+    'Close this pull request, delete its branch, then run the sync again.',
+  'sync-marker': (path) =>
+    `${path}: this file has no rule-copy marker, or its marker names another file. Sync-RuleCopies.ps1 always writes ` +
+    'the marker of the file it writes. Close this pull request, delete its branch, then run the sync again; never edit ' +
+    'a generated copy by hand.',
+};
+
+if (enabled('rule-copies')) {
+  if (!pr) {
+    if (files.some((f) => RULE_COPY_PATH.test(f.path))) {
+      note('rule-copies', 'Skipped on merge_group: the pull request was checked on pull_request, with its author and branch.');
+    }
+  } else {
+    // Listed again, without rename detection: `files` keeps only the new path of a rename, so a copy
+    // moved out of .claude/rules would not be seen at all.
+    const mergeBase = (gitText(['merge-base', baseSha, headSha]) || '').trim() || baseSha;
+    const listing = gitText(['diff', '--name-status', '--no-renames', `${mergeBase}..${headSha}`]);
+    if (listing === null) {
+      fail('rule-copies', `Could not list the changed files of ${mergeBase}..${headSha} without rename detection.`);
+    }
+    const listed = (listing || '')
+      .split('\n')
+      .filter(Boolean)
+      .map((row) => row.split('\t').pop())
+      .filter((path) => RULE_COPY_PATH.test(path));
+    const commits = Number((gitText(['rev-list', '--count', `${mergeBase}..${headSha}`]) || '').trim());
+    const contents = listed.map((path) => ({
+      path,
+      before: gitText(['show', `${mergeBase}:${path}`]),
+      after: gitText(['show', `${headSha}:${path}`]),
+    }));
+    for (const { path, reason } of refusedCopyChanges(contents, { author, branch, commits })) {
+      const name = path.replace(/^\.claude\/rules\//, '');
+      fail('rule-copies', RULE_COPY_MESSAGES[reason](path, name), path);
     }
   }
 }
