@@ -558,9 +558,12 @@ const RULE_COPY_MESSAGES = {
     'the copy in every repository that carries it. To retire a copy, remove it from config/rule-copies.json in ' +
     '.github-private; the next sync removes it here.',
   'sync-commits': (path) =>
-    `${path}: a rule-copies/ pull request carries exactly the one commit Sync-RuleCopies.ps1 made. Close it and run the sync again.`,
+    `${path}: a pull request from a rule-copies/ branch must carry only the one commit Sync-RuleCopies.ps1 made. ` +
+    'Close this pull request, delete its branch, then run the sync again.',
   'sync-marker': (path) =>
-    `${path}: the rule-copy marker in this file does not name its own file. A copy written by Sync-RuleCopies.ps1 always does.`,
+    `${path}: this file has no rule-copy marker, or its marker names another file. Sync-RuleCopies.ps1 always writes ` +
+    'the marker of the file it writes. Close this pull request, delete its branch, then run the sync again; never edit ' +
+    'a generated copy by hand.',
 };
 
 if (enabled('rule-copies')) {
@@ -572,7 +575,11 @@ if (enabled('rule-copies')) {
     // Listed again, without rename detection: `files` keeps only the new path of a rename, so a copy
     // moved out of .claude/rules would not be seen at all.
     const mergeBase = (gitText(['merge-base', baseSha, headSha]) || '').trim() || baseSha;
-    const listed = (gitText(['diff', '--name-status', '--no-renames', `${mergeBase}..${headSha}`]) || '')
+    const listing = gitText(['diff', '--name-status', '--no-renames', `${mergeBase}..${headSha}`]);
+    if (listing === null) {
+      fail('rule-copies', `Could not list the changed files of ${mergeBase}..${headSha} without rename detection.`);
+    }
+    const listed = (listing || '')
       .split('\n')
       .filter(Boolean)
       .map((row) => row.split('\t').pop())
