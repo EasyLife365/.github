@@ -25,6 +25,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, existsSync, appendFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { isValidBranchName, branchNameMessage } from './lib/branch-name.mjs';
+import { RULE_COPY_PATH, refusedCopyChanges } from './lib/rule-copies.mjs';
 
 const env = process.env;
 
@@ -526,6 +527,42 @@ if (
           );
         }
       }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 10. Generated rule copies
+//
+// A failure. A .claude/rules/<name>.md file that carries the rule-copy marker is a copy of
+// EasyLife365/.github-private project-rules/<name>.md, written there by Sync-RuleCopies.ps1 as the
+// EasyLife Agents app on a rule-copies/ branch (.github-private#663). An edit anywhere else is lost
+// at the next sync, and it is how the copies drifted before; the fix belongs in the source. Deleted
+// files count too (removing a copy, or its marker, is a change to it). On merge_group there is no
+// author or branch: the pull request already passed this on pull_request, so it is skipped there.
+
+const gitShow = (sha, path) => {
+  try {
+    return execFileSync('git', ['show', `${sha}:${path}`], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    return null;
+  }
+};
+
+if (enabled('rule-copies')) {
+  const ruleFiles = files.filter((f) => RULE_COPY_PATH.test(f.path));
+  if (ruleFiles.length && !pr) {
+    note('rule-copies', 'Skipped on merge_group: the pull request was checked on pull_request, with its author and branch.');
+  } else if (ruleFiles.length) {
+    const contents = ruleFiles.map((f) => ({ path: f.path, before: gitShow(baseSha, f.path), after: gitShow(headSha, f.path) }));
+    for (const path of refusedCopyChanges(contents, { author, branch })) {
+      const name = path.replace(/^\.claude\/rules\//, '');
+      fail(
+        'rule-copies',
+        `${path} is a generated copy of project-rules/${name} in EasyLife365/.github-private. Change the source ` +
+          'there; Sync-RuleCopies.ps1 brings it to every repository that carries it. Revert this file here.',
+        path,
+      );
     }
   }
 }
