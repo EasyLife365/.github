@@ -149,6 +149,15 @@ permissions:
 jobs:
   agent-review:
     name: Agent review
+    # A review a bot posted without an easylife-review marker (each reply of the agent loop's verify pass is one)
+    # cannot change the result, so it starts no runner (EasyLife365/.github-private#696). Every other event runs:
+    # a person's review, an approval included, and any review that carries a marker. A skipped run still enters
+    # the caller's concurrency group and can cancel the run of a review posted a moment before; the next
+    # pull_request event (a push, ready_for_review) computes the status again.
+    if: >-
+      github.event_name != 'pull_request_review' ||
+      github.event.review.user.type != 'Bot' ||
+      contains(github.event.review.body, 'easylife-review')
     runs-on: ubuntu-latest
     timeout-minutes: 5
 

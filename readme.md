@@ -366,6 +366,14 @@ extra run.
 never re-runs it, however many reviews follow — the pull request is then unmergeable until
 someone re-runs the workflow by hand.
 
+**A bot's review without a marker starts no runner.** `pr_agent_review.yml` skips its job on a
+`pull_request_review` event whose review a bot posted with no `easylife-review` marker in its body:
+the replies of the agent loop's verify pass, one event each, which cannot change the result
+(EasyLife365/.github-private#696). A person's review, an approval included, and any review with a
+marker still run it. Such a skipped run still enters the caller's concurrency group and can cancel
+the run of a review posted a moment before; the next `pull_request` event (a push,
+`ready_for_review`) computes the status again.
+
 **No job id may equal a required check name.** A caller job that can be skipped reports a check
 run under its *bare job id*, and GitHub counts a skipped check as passing. `compliance-gate`
 skips on every review-triggered run, so naming it `compliance` would let anyone with read access
@@ -378,7 +386,7 @@ commit status.
 than `!= 'pull_request_review'`, so a trigger added later has to opt in deliberately instead of
 silently inheriting a payload `pr-compliance.mjs` cannot parse.
 
-**Dismissing a review takes it back, but only at the next run.** `agent-review` ignores dismissed reviews. Because a later push no longer retires a review, a caller that wants a dismissal to turn the status red straight away adds `dismissed` to its `pull_request_review` types; without it the status is recomputed on the next push or review.
+**Dismissing a review takes it back, but only at the next run.** `agent-review` ignores dismissed reviews. Because a later push no longer retires a review, a caller that wants a dismissal to turn the status red straight away adds `dismissed` to its `pull_request_review` types; without it the status is recomputed on the next push or the next review that runs the job (a person's, or one with a marker).
 
 **The concurrency group is keyed by event.** The two event types do not run the same job set — a
 review run skips compliance — so sharing a group with `cancel-in-progress` lets a review
