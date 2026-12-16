@@ -54,9 +54,6 @@ jobs:
     environment: ${{ inputs.environment }}
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
       - name: Download built artifact from GitHub
         uses: actions/download-artifact@v8.0.2
         with:
@@ -73,6 +70,18 @@ jobs:
       - name: Upload current build to blob storage for solution merging
         run: |
           az storage blob upload-batch --overwrite --account-name ${{ inputs.azure-storage-account }} --source "${{ inputs.app-location }}/dist/" --destination ${{ inputs.azure-storage-folder }}
+
+      # Before the download, so expired blobs are not shipped one last time; the current build was just
+      # uploaded with --overwrite, so it counts as modified today. The retention window goes through an env
+      # var rather than being interpolated straight into the command line, so the value cannot extend the
+      # shell command.
+      - name: Clean up blob storage files past the retention window
+        env:
+          RETENTION_DAYS: ${{ inputs.blob-retention-days }}
+        run: |
+          cutoff=$(date -u -d "${RETENTION_DAYS} days ago" '+%Y-%m-%dT00:00Z')
+          echo "Deleting blobs in ${{ inputs.azure-storage-folder }} not modified since $cutoff (retention: ${RETENTION_DAYS} days)"
+          az storage blob delete-batch --account-name ${{ inputs.azure-storage-account }} -s ${{ inputs.azure-storage-folder }} --if-unmodified-since "$cutoff"
 
       - name: Create target folder for merged solution
         run: mkdir -p "${{ inputs.app-location }}/build_final/"
@@ -128,13 +137,3 @@ jobs:
           action: "upload"
           app_location: ${{ inputs.app-location }}/build_final
           skip_app_build: "true"
-
-      # The retention window goes through an env var rather than being interpolated
-      # straight into the command line, so the value cannot extend the shell command.
-      - name: Clean up blob storage files past the retention window
-        env:
-          RETENTION_DAYS: ${{ inputs.blob-retention-days }}
-        run: |
-          cutoff=$(date -u -d "${RETENTION_DAYS} days ago" '+%Y-%m-%dT00:00Z')
-          echo "Deleting blobs in ${{ inputs.azure-storage-folder }} not modified since $cutoff (retention: ${RETENTION_DAYS} days)"
-          az storage blob delete-batch --account-name ${{ inputs.azure-storage-account }} -s ${{ inputs.azure-storage-folder }} --if-unmodified-since "$cutoff"
