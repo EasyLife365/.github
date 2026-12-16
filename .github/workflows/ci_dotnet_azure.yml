@@ -24,7 +24,7 @@ on:
         default: false
 
       lane:
-        description: 'Name of a test lane, for a caller that calls this workflow more than once in one run, each call with its own test filter. It goes into the job name, the test-results artifact, the summary title and the published check, so the calls do not overwrite each other. Letters, digits and hyphens, written as a literal in the caller. Leave empty for a single call: every name stays as before.'
+        description: 'Name of a test lane, for a caller that calls this workflow more than once in one run, each call with its own test filter. It goes into the test-results artifact, the summary title and the published check, so the calls do not overwrite each other. Letters, digits and hyphens, written as a literal in the caller. Leave empty for a single call: every name stays as before. The job name is always run-tests, so the checks of the calls differ by the calling jobs'' own names.'
         required: false
         type: string
         default: ''
@@ -178,9 +178,10 @@ permissions:
 
 jobs:
   run-tests:
-    # With no lane the name is the job id, as before, so a required check such as
-    # "<caller job> / run-tests" keeps matching.
-    name: ${{ inputs.lane != '' && format('run-tests ({0})', inputs.lane) || 'run-tests' }}
+    # A literal on purpose: a job skipped by its if posts its name unevaluated, so an expression here
+    # breaks a required "<caller job> / run-tests" on every skipped call (#210). Lanes stay apart
+    # through the caller job's own name.
+    name: run-tests
     if: ${{ !inputs.skip }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # Pinned, not ubuntu-latest: that label moved to 26.04, and packages.microsoft.com has no
