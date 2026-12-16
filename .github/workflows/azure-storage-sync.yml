@@ -80,7 +80,10 @@ jobs:
         env:
           RETENTION_DAYS: ${{ inputs.blob-retention-days }}
         run: |
-          [[ "$RETENTION_DAYS" =~ ^[0-9]+$ ]] && (( RETENTION_DAYS >= 1 )) || { echo "::warning::blob-retention-days must be a whole number of at least 1, got '$RETENTION_DAYS'; nothing deleted"; exit 1; }
+          if ! [[ "$RETENTION_DAYS" =~ ^[0-9]+$ ]] || (( 10#$RETENTION_DAYS < 1 )); then
+            echo "::warning::blob-retention-days must be a whole number of at least 1, got '$RETENTION_DAYS'; nothing deleted"
+            exit 1
+          fi
           cutoff=$(date -u -d "${RETENTION_DAYS} days ago" '+%Y-%m-%dT00:00Z')
           echo "Deleting blobs in ${{ inputs.azure-storage-folder }} not modified since $cutoff (retention: ${RETENTION_DAYS} days)"
           az storage blob delete-batch --account-name ${{ inputs.azure-storage-account }} -s ${{ inputs.azure-storage-folder }} --if-unmodified-since "$cutoff" || { echo "::warning::Blob cleanup failed; expired files stay in the container and ship with this deploy"; exit 1; }
