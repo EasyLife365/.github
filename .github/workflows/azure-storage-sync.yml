@@ -72,13 +72,15 @@ jobs:
           az storage blob upload-batch --overwrite --account-name ${{ inputs.azure-storage-account }} --source "${{ inputs.app-location }}/dist/" --destination ${{ inputs.azure-storage-folder }}
 
       # Before the download, so expired blobs are not shipped one last time; the current build was just
-      # uploaded with --overwrite, so it counts as modified today. The retention window goes through an env
-      # var rather than being interpolated straight into the command line, so the value cannot extend the
-      # shell command.
+      # uploaded with --overwrite, so it counts as modified today. A retention below one day would match
+      # that build, so it is refused, and a failed cleanup only warns: it must not stop the deploy. The
+      # retention value goes through an env var so it cannot extend the shell command.
       - name: Clean up blob storage files past the retention window
+        continue-on-error: true
         env:
           RETENTION_DAYS: ${{ inputs.blob-retention-days }}
         run: |
+          [[ "$RETENTION_DAYS" =~ ^[0-9]+$ ]] && (( RETENTION_DAYS >= 1 )) || { echo "::error::blob-retention-days must be a whole number of at least 1, got '$RETENTION_DAYS'; nothing deleted"; exit 1; }
           cutoff=$(date -u -d "${RETENTION_DAYS} days ago" '+%Y-%m-%dT00:00Z')
           echo "Deleting blobs in ${{ inputs.azure-storage-folder }} not modified since $cutoff (retention: ${RETENTION_DAYS} days)"
           az storage blob delete-batch --account-name ${{ inputs.azure-storage-account }} -s ${{ inputs.azure-storage-folder }} --if-unmodified-since "$cutoff"
