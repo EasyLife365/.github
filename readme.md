@@ -403,6 +403,16 @@ extra run.
 never re-runs it, however many reviews follow — the pull request is then unmergeable until
 someone re-runs the workflow by hand.
 
+**The agent loop's replies start no runner.** `pr_agent_review.yml` skips its job on a
+`pull_request_review` event whose review comes from a bot in `trusted-review-bot-ids` (the agent
+loop's app) and whose body does not contain `easylife-review`. Those are the replies of the loop's
+verify pass: each reply to a review thread is a submitted review, so one event each
+(EasyLife365/.github-private#696). They cannot change the result. A person's review, an approval included, any other bot's review and any review
+whose body contains `easylife-review` still run it. A skipped run still enters the caller's
+concurrency group and can cancel the run of a review posted a moment before. The app normally replies
+only during the loop, on a draft, and the loop's later events compute the status again: a body edit
+(`edited`), a push (`synchronize`) and the close (`ready_for_review`).
+
 **No job id may equal a required check name.** A caller job that can be skipped reports a check
 run under its *bare job id*, and GitHub counts a skipped check as passing. `compliance-gate`
 skips on every review-triggered run, so naming it `compliance` would let anyone with read access
@@ -415,7 +425,7 @@ commit status.
 than `!= 'pull_request_review'`, so a trigger added later has to opt in deliberately instead of
 silently inheriting a payload `pr-compliance.mjs` cannot parse.
 
-**Dismissing a review takes it back, but only at the next run.** `agent-review` ignores dismissed reviews. Because a later push no longer retires a review, a caller that wants a dismissal to turn the status red straight away adds `dismissed` to its `pull_request_review` types; without it the status is recomputed on the next push or review.
+**Dismissing a review takes it back, but only at the next run.** `agent-review` ignores dismissed reviews. Because a later push no longer retires a review, a caller that wants a dismissal to turn the status red straight away adds `dismissed` to its `pull_request_review` types; without it the status is recomputed on the next push, body edit or review that runs the job (every review except a trusted bot's review without `easylife-review`).
 
 **The concurrency group is keyed by event.** The two event types do not run the same job set — a
 review run skips compliance — so sharing a group with `cancel-in-progress` lets a review

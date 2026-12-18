@@ -28,7 +28,7 @@
 #
 #   on:
 #     pull_request:
-#       types: [opened, synchronize, reopened, ready_for_review]
+#       types: [opened, synchronize, reopened, ready_for_review, edited]
 #     pull_request_review:
 #       types: [submitted]
 #     merge_group:
@@ -149,6 +149,18 @@ permissions:
 jobs:
   agent-review:
     name: Agent review
+    # A review by a trusted review bot (trusted-review-bot-ids: the agent loop's app) whose body does not contain
+    # easylife-review cannot change the result: each reply of the loop's verify pass is one, so it starts no
+    # runner (EasyLife365/.github-private#696). Every other event runs: a person's review, an approval included,
+    # any other bot's review, and any review whose body contains easylife-review. A skipped run still enters the
+    # caller's concurrency group and can cancel the run of a review posted a moment before. The app normally replies
+    # only during the loop, on a draft, and the loop's later events compute the status again: a body edit (edited), a
+    # push (synchronize) and the close (ready_for_review). An id written with a space in the input is not matched
+    # here, so its reviews run the job (the safe side).
+    if: >-
+      github.event_name != 'pull_request_review' ||
+      !contains(format(',{0},', inputs.trusted-review-bot-ids), format(',{0},', github.event.review.user.id)) ||
+      contains(github.event.review.body, 'easylife-review')
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
