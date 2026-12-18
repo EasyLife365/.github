@@ -22,6 +22,7 @@ Every repository calls these rather than copying the steps, so a fix lands once.
 | `release_nuget_packages.yml` | Publish NuGet packages |
 | `hotfix_branch.yml` | Create `hotfix/vX.Y.N` from the tag that runs on a ring |
 | `azure-storage-sync.yml` | Sync blob storage between rings |
+| `notify_failure.yml` | Posts a failed run to the Teams Pipelines channel; see "Pipeline alerts" below |
 | **`pr_compliance.yml`** | **Deterministic pull request checks — the facts** |
 | **`pr_code_review.yml`** | **The EasyLife 365 review standard, run on the pull request — the judgement** |
 | **`pr_agent_review.yml`** | **Verifies a Claude review exists for the pull request — the gate** |
@@ -132,6 +133,34 @@ author. What a pull request cannot do: edit the exclusion list (it is read from 
 the package token from the tool and report steps (it is given to restore and install only), or change the
 policy, reporter and lister lockfile, which come from this repository at the workflow's own commit. The
 lister runs under Node 24 from a copy outside the scanned workspace.
+
+### Pipeline alerts
+
+`notify_failure.yml` posts a failed run to the **Pipelines** channel of the *The SecOps Monsta* team
+(EasyLife365/Operations#538): the workflow, the repository, the trigger, the failed jobs and steps,
+the first line of each failure annotation (one per failed test, written by `scripts/test-summary.mjs`)
+and a link to the run. It watches scheduled integration tests, Production and Insiders deploys, and
+scheduled security scans.
+
+A repository adds one file, `.github/workflows/pipeline-alert.yml`, which listens on `workflow_run`
+and names the workflows it watches; the watched workflows themselves do not change, and every job
+in them is covered. The caller template is at the top of `notify_failure.yml`.
+
+- **Names, not files.** `workflow_run` matches on the watched workflow's `name:`. Renaming a watched
+  workflow silently ends its alerts: rename it in `pipeline-alert.yml` in the same pull request.
+- **No pull request noise.** Runs triggered by `pull_request`, `pull_request_target` and
+  `merge_group` never alert: the pull request already shows them.
+- **The webhook** is the organisation secret `TEAMS_PIPELINES_WEBHOOK_URL`, a Teams Workflows
+  (Power Automate) trigger. Its `sig` parameter is the credential: never log or paste it.
+- **A lost alert fails loudly.** An empty secret or a post Teams does not accept fails the
+  *Pipeline alert* run, and GitHub's failure mail is the fallback.
+
+Run the script by hand to see the card a run would produce, without posting:
+
+```bash
+GH_TOKEN=$(gh auth token) REPOSITORY=EasyLife365/EasyLife365-Identity RUN_ID=<run id> \
+  node scripts/pipeline-alert.mjs --dry-run
+```
 
 ### React pipeline options
 

@@ -1,0 +1,152 @@
+/**
+ * Builds the Teams card for a failed pipeline run (EasyLife365/Operations#538).
+ *
+ * Pure functions only: scripts/pipeline-alert.mjs reads the run from the GitHub API and posts the
+ * card. Kept apart so the card can be tested without a network.
+ *
+ * What a responder needs in the first minute: which system broke, on which ring, what failed
+ * (the failed jobs and steps, the failed tests and their first error line), and a link to the run.
+ * The annotations of the failed jobs carry the "what": test-summary.mjs writes one ::error per
+ * failed test, and an infrastructure failure (a full disk, a refused Azure sign-in) is an
+ * annotation of its own.
+ */
+
+/** Teams refuses a card above about 28 KB. Stay well under it. */
+export const MAX_CARD_BYTES = 24000;
+export const MAX_JOBS = 8;
+export const MAX_ERRORS_PER_JOB = 6;
+export const MAX_ERROR_CHARS = 300;
+
+/** GitHub's own closing line of a failed step: it says nothing the step name does not already. */
+const EXIT_CODE_NOISE = /^Process completed with exit code \d+\.?$/;
+
+/** Events whose failures are noise for incident response: the pull request already shows them. */
+const IGNORED_EVENTS = new Set(['pull_request', 'pull_request_target', 'merge_group']);
+
+export function shouldAlert(run) {
+  return run?.conclusion === 'failure' && !IGNORED_EVENTS.has(run?.event);
+}
+
+export function truncate(text, max) {
+  const s = String(text ?? '').trim();
+  return s.length <= max ? s : `${s.slice(0, max - 1).trimEnd()}…`;
+}
+
+/**
+ * The failure annotations worth showing, in order, without duplicates. The exit-code line is kept
+ * only when it is the only thing the job said, so a job never shows up with no reason at all.
+ */
+export function pickErrors(annotations, max = MAX_ERRORS_PER_JOB) {
+  const failures = (annotations ?? []).filter((a) => a?.annotation_level === 'failure');
+  const meaningful = failures.filter((a) => !EXIT_CODE_NOISE.test(String(a.message ?? '').trim()));
+  const source = meaningful.length > 0 ? meaningful : failures;
+
+  const seen = new Set();
+  const out = [];
+  for (const a of source) {
+    const firstLine = String(a.message ?? '').split(/\r?\n/).find((l) => l.trim()) ?? '';
+    const title = String(a.title ?? '').trim();
+    const key = `${title}\u0000${firstLine}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ title: truncate(title, 120), message: truncate(firstLine, MAX_ERROR_CHARS) });
+  }
+  return { errors: out.slice(0, max), more: Math.max(0, out.length - max) };
+}
+
+/**
+ * A TextBlock is Markdown in Teams, so a test name such as Should_Save_Item would turn into italics.
+ * A RichTextBlock's TextRun is shown as written: every text that comes from the run goes in one.
+ */
+export function plain(text, run = {}, block = {}) {
+  return { type: 'RichTextBlock', inlines: [{ type: 'TextRun', text: String(text ?? ''), ...run }], ...block };
+}
+
+/**
+ * @param {object} run    the workflow run (GET /repos/{o}/{r}/actions/runs/{id})
+ * @param {Array}  jobs   failed jobs: { name, html_url, failedSteps: string[], annotations: [] }
+ */
+export function buildCard(run, jobs) {
+  const repo = run.repository?.full_name ?? '';
+  const repoName = run.repository?.name ?? repo;
+  const workflow = run.name ?? 'Workflow';
+  const attempt = run.run_attempt > 1 ? ` (attempt ${run.run_attempt})` : '';
+  const sha = String(run.head_sha ?? '').slice(0, 7);
+  const ref = run.head_branch ?? '';
+  const actor = run.triggering_actor?.login ?? run.actor?.login ?? '';
+
+  const facts = [
+    { title: 'Repository', value: repoName },
+    { title: 'Trigger', value: actor && run.event !== 'schedule' ? `${run.event} by ${actor}` : run.event },
+    { title: 'Ref', value: sha ? `${ref} @ ${sha}` : ref },
+    { title: 'Started', value: run.run_started_at ?? run.created_at ?? '' },
+  ].filter((f) => f.value);
+
+  const body = [
+    plain(`Failed: ${workflow}${attempt}`, { weight: 'Bolder', size: 'Medium', color: 'Attention' }),
+    // One plain line, not a FactSet: a FactSet value is Markdown too, and workflow_dispatch is not.
+    plain(facts.map((f) => `${f.title}: ${f.value}`).join('  ·  '), { size: 'Small', isSubtle: true }, { spacing: 'Small' }),
+  ];
+
+  const shown = jobs.slice(0, MAX_JOBS);
+  for (const job of shown) {
+    const steps = job.failedSteps?.length ? ` (step: ${job.failedSteps.join(', ')})` : '';
+    body.push(plain(`${job.name}${steps}`, { weight: 'Bolder' }, { spacing: 'Medium', separator: true }));
+    const { errors, more } = pickErrors(job.annotations);
+    for (const e of errors) {
+      const label = e.title ? `${e.title}: ` : '';
+      body.push(plain(`${label}${e.message}`, { fontType: 'Monospace', size: 'Small' }, { spacing: 'Small', errorLine: true }));
+    }
+    if (more > 0) {
+      body.push({ type: 'TextBlock', text: `…and ${more} more in the run.`, wrap: true, spacing: 'Small', isSubtle: true, size: 'Small' });
+    }
+    if (errors.length === 0) {
+      body.push({ type: 'TextBlock', text: 'No error message was recorded: open the job log.', wrap: true, spacing: 'Small', isSubtle: true, size: 'Small' });
+    }
+  }
+  if (jobs.length > shown.length) {
+    body.push({ type: 'TextBlock', text: `…and ${jobs.length - shown.length} more failed job(s).`, wrap: true, isSubtle: true });
+  }
+  if (jobs.length === 0) {
+    body.push({ type: 'TextBlock', text: 'The run failed before any job reported a failure (a refused start or a cancelled dependency): open the run.', wrap: true, isSubtle: true });
+  }
+
+  const actions = [{ type: 'Action.OpenUrl', title: 'Open the run', url: run.html_url }];
+  if (shown[0]?.html_url) actions.push({ type: 'Action.OpenUrl', title: 'Open the first failed job', url: shown[0].html_url });
+
+  const card = {
+    $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
+    type: 'AdaptiveCard',
+    version: '1.4',
+    msteams: { width: 'Full' },
+    body,
+    actions,
+  };
+
+  fitCard(card);
+  for (const b of card.body) delete b.errorLine;
+  return card;
+}
+
+/** Drops error lines from the end until the card fits, then says so. Never drops the header. */
+export function fitCard(card) {
+  const size = () => Buffer.byteLength(JSON.stringify(card), 'utf8');
+  if (size() <= MAX_CARD_BYTES) return card;
+  let dropped = 0;
+  while (size() > MAX_CARD_BYTES) {
+    const i = card.body.findLastIndex((b) => b.errorLine === true);
+    if (i === -1) break;
+    card.body.splice(i, 1);
+    dropped++;
+  }
+  card.body.push({ type: 'TextBlock', text: `${dropped} error line(s) left out to fit the card: open the run.`, wrap: true, isSubtle: true });
+  return card;
+}
+
+/** The body the Teams Workflows trigger ("when a Teams webhook request is received") expects. */
+export function toWebhookMessage(card) {
+  return {
+    type: 'message',
+    attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', contentUrl: null, content: card }],
+  };
+}
