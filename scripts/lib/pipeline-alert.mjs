@@ -4,7 +4,7 @@
  * Pure functions only: scripts/pipeline-alert.mjs reads the run from the GitHub API and posts the
  * card. Kept apart so the card can be tested without a network.
  *
- * What a responder needs in the first minute: which system broke, on which ring, what failed
+ * What a responder needs in the first minute: which system broke (the workflow names the ring), what failed
  * (the failed jobs and steps, the failed tests and their first error line), and a link to the run.
  * The annotations of the failed jobs carry the "what": test-summary.mjs writes one ::error per
  * failed test, and an infrastructure failure (a full disk, a refused Azure sign-in) is an
@@ -63,10 +63,11 @@ export function plain(text, run = {}, block = {}) {
 }
 
 /**
- * @param {object} run    the workflow run (GET /repos/{o}/{r}/actions/runs/{id})
- * @param {Array}  jobs   failed jobs: { name, html_url, failedSteps: string[], annotations: [] }
+ * @param {object} run        the failed attempt (GET /repos/{o}/{r}/actions/runs/{id}/attempts/{n})
+ * @param {Array}  jobs       failed jobs to show: { name, html_url, failedSteps: string[], annotations: [] }
+ * @param {number} totalJobs  how many jobs failed in all; more than jobs.length when the caller sliced
  */
-export function buildCard(run, jobs) {
+export function buildCard(run, jobs, totalJobs = jobs.length) {
   const repo = run.repository?.full_name ?? '';
   const repoName = run.repository?.name ?? repo;
   const workflow = run.name ?? 'Workflow';
@@ -98,16 +99,16 @@ export function buildCard(run, jobs) {
       body.push(plain(`${label}${e.message}`, { fontType: 'Monospace', size: 'Small' }, { spacing: 'Small', errorLine: true }));
     }
     if (more > 0) {
-      body.push({ type: 'TextBlock', text: `…and ${more} more in the run.`, wrap: true, spacing: 'Small', isSubtle: true, size: 'Small' });
+      body.push({ type: 'TextBlock', text: `…and ${more} more error line(s) in the run.`, wrap: true, spacing: 'Small', isSubtle: true, size: 'Small' });
     }
     if (errors.length === 0) {
       body.push({ type: 'TextBlock', text: 'No error message was recorded: open the job log.', wrap: true, spacing: 'Small', isSubtle: true, size: 'Small' });
     }
   }
-  if (jobs.length > shown.length) {
-    body.push({ type: 'TextBlock', text: `…and ${jobs.length - shown.length} more failed job(s).`, wrap: true, isSubtle: true });
+  if (totalJobs > shown.length) {
+    body.push({ type: 'TextBlock', text: `…and ${totalJobs - shown.length} more failed job(s): open the run.`, wrap: true, isSubtle: true });
   }
-  if (jobs.length === 0) {
+  if (totalJobs === 0) {
     body.push({ type: 'TextBlock', text: 'The run failed before any job reported a failure (a refused start or a cancelled dependency): open the run.', wrap: true, isSubtle: true });
   }
 
@@ -139,7 +140,9 @@ export function fitCard(card) {
     card.body.splice(i, 1);
     dropped++;
   }
-  card.body.push({ type: 'TextBlock', text: `${dropped} error line(s) left out to fit the card: open the run.`, wrap: true, isSubtle: true });
+  if (dropped > 0) {
+    card.body.push({ type: 'TextBlock', text: `${dropped} error line(s) left out to fit the card: open the run.`, wrap: true, isSubtle: true });
+  }
   return card;
 }
 
@@ -149,4 +152,55 @@ export function toWebhookMessage(card) {
     type: 'message',
     attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', contentUrl: null, content: card }],
   };
+}
+
+/**
+ * Text going into a workflow command (::error::, ::warning::) is escaped as @actions/core does, so a
+ * newline in a job name, an error or a response body cannot start a command of its own.
+ */
+export function escapeCommandData(text) {
+  return String(text ?? '').replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+}
+
+/**
+ * Checks the webhook before it is used, without ever repeating it: the sig parameter is the
+ * credential. Returns a reason, or '' when it looks right.
+ */
+export function webhookProblem(url) {
+  if (!url) return 'is empty';
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return 'is not a URL';
+  }
+  if (parsed.protocol !== 'https:') return 'is not https';
+  if (url.includes('&amp;')) return 'contains &amp; (it was pasted HTML-encoded: replace each &amp; with &)';
+  if (!parsed.searchParams.get('sig')) return 'has no sig parameter';
+  return '';
+}
+
+/** Workflows answers 202 Accepted before the flow runs: a 2xx proves the post, not the delivery. */
+function retryable(status) {
+  return status === 0 || status === 429 || status >= 500;
+}
+
+/**
+ * Posts once, and once more after delayMs on a network error, a 429 or a 5xx.
+ * Returns { ok, status, detail }; detail never contains the URL.
+ */
+export async function postWithRetry(url, message, { fetchImpl = fetch, delayMs = 5000 } = {}) {
+  let result;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const res = await fetchImpl(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(message) });
+      result = { ok: res.ok, status: res.status, detail: res.ok ? '' : (await res.text()).slice(0, 300) };
+    } catch (e) {
+      // undici's own message can quote the URL ("Failed to parse URL from ..."): cut it out.
+      result = { ok: false, status: 0, detail: String(e?.cause?.code ?? e?.message ?? e).split(url).join('<webhook>').slice(0, 300) };
+    }
+    if (result.ok || !retryable(result.status)) break;
+    if (i === 0) await new Promise((r) => setTimeout(r, delayMs));
+  }
+  return result;
 }

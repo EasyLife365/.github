@@ -22,7 +22,7 @@ Every repository calls these rather than copying the steps, so a fix lands once.
 | `release_nuget_packages.yml` | Publish NuGet packages |
 | `hotfix_branch.yml` | Create `hotfix/vX.Y.N` from the tag that runs on a ring |
 | `azure-storage-sync.yml` | Sync blob storage between rings |
-| `notify_failure.yml` | Posts a failed run to the Teams Pipelines channel; see "Pipeline alerts" below |
+| `notify_failure.yml` | Post a failed run to the Teams Pipelines channel; see "Pipeline alerts" below |
 | **`pr_compliance.yml`** | **Deterministic pull request checks — the facts** |
 | **`pr_code_review.yml`** | **The EasyLife 365 review standard, run on the pull request — the judgement** |
 | **`pr_agent_review.yml`** | **Verifies a Claude review exists for the pull request — the gate** |
@@ -136,11 +136,11 @@ lister runs under Node 24 from a copy outside the scanned workspace.
 
 ### Pipeline alerts
 
-`notify_failure.yml` posts a failed run to the **Pipelines** channel of the *The SecOps Monsta* team
+`notify_failure.yml` posts a failed run to the **Pipelines** channel of the team *The SecOps Monsta*
 (EasyLife365/Operations#538): the workflow, the repository, the trigger, the failed jobs and steps,
 the first line of each failure annotation (one per failed test, written by `scripts/test-summary.mjs`)
-and a link to the run. It watches scheduled integration tests, Production and Insiders deploys, and
-scheduled security scans.
+and a link to the run. It is meant for scheduled integration tests, Production and Insiders deploys,
+and scheduled security scans; each repository that calls it is listed on the issue.
 
 A repository adds one file, `.github/workflows/pipeline-alert.yml`, which listens on `workflow_run`
 and names the workflows it watches; the watched workflows themselves do not change, and every job
@@ -149,11 +149,19 @@ in them is covered. The caller template is at the top of `notify_failure.yml`.
 - **Names, not files.** `workflow_run` matches on the watched workflow's `name:`. Renaming a watched
   workflow silently ends its alerts: rename it in `pipeline-alert.yml` in the same pull request.
 - **No pull request noise.** Runs triggered by `pull_request`, `pull_request_target` and
-  `merge_group` never alert: the pull request already shows them.
-- **The webhook** is the organisation secret `TEAMS_PIPELINES_WEBHOOK_URL`, a Teams Workflows
-  (Power Automate) trigger. Its `sig` parameter is the credential: never log or paste it.
-- **A lost alert fails loudly.** An empty secret or a post Teams does not accept fails the
-  *Pipeline alert* run, and GitHub's failure mail is the fallback.
+  `merge_group` never alert: the pull request already shows them. Every other failure of a watched
+  workflow does, a manual run or a run from another branch included: deploys run from tags, so a
+  branch filter would drop them.
+- **The webhook** is the organization secret `TEAMS_PIPELINES_WEBHOOK_URL`, a Teams Workflows
+  (Power Automate) trigger. Its `sig` parameter is the credential: never log or paste it. The flow
+  needs a second owner, so that it does not stop with one person's account.
+- **A refused post fails loudly.** An empty or malformed secret, or a post Teams refuses (after one
+  retry on a network error, a 429 or a 5xx), fails the *Pipeline alert* run, and GitHub's failure
+  mail is the fallback. Teams answers 202 *before* its flow runs, so a post the flow then drops (the
+  flow is off, fails, or posts elsewhere) is not detected here: its run history shows it.
+- **What leaves GitHub.** The card carries the run's job names, error lines and the login of whoever
+  started a manual run. An error line can hold a tenant id or a name from a test fixture: the channel
+  is internal.
 
 Run the script by hand to see the card a run would produce, without posting:
 

@@ -16,12 +16,13 @@
  *
  * --dry-run prints the message instead of posting it.
  *
- * Exits non-zero when the post fails or the webhook is missing: the decision on #538 is that a
- * lost alert fails its run loudly, so GitHub's own failure mail is the fallback.
+ * Exits non-zero when the webhook is missing or Teams refuses the post: the decision on #538 is that
+ * a refused alert fails its run loudly, so GitHub's own failure mail is the fallback. Teams answers
+ * 202 before its flow runs, so a post the flow then drops is not seen here.
  */
 
 import { appendFileSync } from 'node:fs';
-import { buildCard, shouldAlert, toWebhookMessage } from './lib/pipeline-alert.mjs';
+import { buildCard, escapeCommandData, MAX_JOBS, postWithRetry, shouldAlert, toWebhookMessage, webhookProblem } from './lib/pipeline-alert.mjs';
 
 const dryRun = process.argv.includes('--dry-run');
 const api = process.env.GITHUB_API_URL || 'https://api.github.com';
@@ -30,16 +31,26 @@ const repository = process.env.REPOSITORY;
 const runId = process.env.RUN_ID;
 const webhook = process.env.TEAMS_WEBHOOK_URL;
 
+/** The run whose failure is being reported, so the reader of GitHub's failure mail can find it. */
+const lostRun = () => `run ${runId} in ${repository} (${process.env.GITHUB_SERVER_URL || 'https://github.com'}/${repository}/actions/runs/${runId})`;
+
 function fail(message) {
-  console.log(`::error title=Pipeline alert not sent::${message}`);
+  console.log(`::error title=Pipeline alert not sent::${escapeCommandData(message)}`);
   process.exit(1);
+}
+
+function warn(message) {
+  console.log(`::warning::${escapeCommandData(message)}`);
 }
 
 if (!token) fail('GH_TOKEN is not set.');
 if (!/^[\w.-]+\/[\w.-]+$/.test(repository ?? '')) fail(`REPOSITORY is not owner/name: "${repository}".`);
 if (!/^\d+$/.test(runId ?? '')) fail(`RUN_ID is not a run id: "${runId}".`);
-if (!dryRun && !webhook) {
-  fail('The TEAMS_PIPELINES_WEBHOOK_URL secret is empty here: the failure of this run reached no one. Give the repository access to the organisation secret.');
+if (!dryRun) {
+  const problem = webhookProblem(webhook);
+  if (problem) {
+    fail(`The TEAMS_PIPELINES_WEBHOOK_URL secret ${problem}: the failure of ${lostRun()} reached no one. Open that run, and give this repository access to a correct organization secret.`);
+  }
 }
 
 async function gh(path) {
@@ -58,31 +69,35 @@ async function failedJobs(attempt) {
     if (data.jobs.length < 100) break;
   }
   const failed = jobs.filter((j) => j.conclusion === 'failure' || j.conclusion === 'timed_out');
-  return Promise.all(
-    failed.map(async (j) => {
+  // Only the jobs the card shows are read further; the total still goes on the card.
+  const shown = await Promise.all(
+    failed.slice(0, MAX_JOBS).map(async (j) => {
       let annotations = [];
       try {
         // A job is a check run with the same id.
         annotations = await gh(`/repos/${repository}/check-runs/${j.id}/annotations?per_page=50`);
       } catch (e) {
-        console.log(`::warning::Could not read the annotations of "${j.name}": ${e.message}`);
+        warn(`Could not read the annotations of "${j.name}": ${e.message}`);
       }
       const failedSteps = (j.steps ?? []).filter((s) => s.conclusion === 'failure').map((s) => s.name);
       if (j.conclusion === 'timed_out') failedSteps.push('timed out');
       return { name: j.name, html_url: j.html_url, failedSteps, annotations };
     }),
   );
+  return { shown, total: failed.length };
 }
 
+const requestedAttempt = process.env.RUN_ATTEMPT || '';
+if (requestedAttempt && !/^\d+$/.test(requestedAttempt)) fail(`RUN_ATTEMPT is not a number: "${requestedAttempt}".`);
+
+// The attempt the event was for, not the latest: a re-run started meanwhile has no conclusion yet.
 let run;
 try {
-  run = await gh(`/repos/${repository}/actions/runs/${runId}`);
+  run = await gh(`/repos/${repository}/actions/runs/${runId}${requestedAttempt ? `/attempts/${requestedAttempt}` : ''}`);
 } catch (e) {
-  fail(`Could not read run ${runId}: ${e.message}`);
+  fail(`Could not read ${lostRun()}: ${e.message}. Open that run: its failure was not posted to Teams.`);
 }
-
-const attempt = process.env.RUN_ATTEMPT || run.run_attempt || 1;
-if (!/^\d+$/.test(String(attempt))) fail(`RUN_ATTEMPT is not a number: "${attempt}".`);
+const attempt = requestedAttempt || run.run_attempt || 1;
 
 if (!shouldAlert(run)) {
   // The caller filters on the same rule; this only guards a manual call.
@@ -90,39 +105,27 @@ if (!shouldAlert(run)) {
   process.exit(0);
 }
 
-let jobs;
+let jobs = { shown: [], total: 0 };
 try {
   jobs = await failedJobs(attempt);
 } catch (e) {
-  console.log(`::warning::Could not read the jobs of run ${runId}, sending the alert without them: ${e.message}`);
-  jobs = [];
+  warn(`Could not read the jobs of run ${runId}, sending the alert without them: ${e.message}`);
 }
 
-const message = toWebhookMessage(buildCard(run, jobs));
+const message = toWebhookMessage(buildCard(run, jobs.shown, jobs.total));
 
 if (dryRun) {
   console.log(JSON.stringify(message, null, 2));
   process.exit(0);
 }
 
-// Workflows answers 202 Accepted and runs the flow afterwards; anything not 2xx is a lost alert.
-// One retry: a transient 5xx or 429 from Power Automate should not need a person.
-let res;
-for (let i = 0; i < 2; i++) {
-  try {
-    res = await fetch(webhook, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(message) });
-    if (res.ok || (res.status < 500 && res.status !== 429)) break;
-  } catch (e) {
-    res = { ok: false, status: 0, text: async () => e.message };
-  }
-  if (i === 0) await new Promise((r) => setTimeout(r, 5000));
-}
-
+// One retry on a network error, a 429 or a 5xx; postWithRetry never repeats the URL.
+const res = await postWithRetry(webhook, message);
 if (!res.ok) {
-  // Never echo the URL: its sig parameter is the credential.
-  fail(`The Teams webhook answered ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  const answer = res.status === 0 ? `could not be reached (${res.detail})` : `answered ${res.status}: ${res.detail}`;
+  fail(`The Teams webhook ${answer}. The failure of ${lostRun()} reached no one: open that run.`);
 }
 
-const line = `Alert for ${run.name} #${run.run_number} posted to Teams (${jobs.length} failed job(s)).`;
+const line = `Alert for ${run.name} #${run.run_number} accepted by Teams (${jobs.total} failed job(s)).`;
 console.log(line);
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);

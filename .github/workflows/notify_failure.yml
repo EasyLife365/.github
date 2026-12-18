@@ -7,7 +7,7 @@ name: Pipeline alert
 #
 #   on:
 #     workflow_run:
-#       workflows: ['EasyLife Identity - Integration Tests', 'Security', 'Deploy to Production']
+#       workflows: ['EasyLife Identity - Integration Tests', '(INSIDERS) - Deploy', '(PRODUCTION) - Deploy', 'Security']
 #       types: [completed]
 #   permissions:
 #     actions: read
@@ -25,8 +25,9 @@ name: Pipeline alert
 #       secrets:
 #         teams-webhook: ${{ secrets.TEAMS_PIPELINES_WEBHOOK_URL }}
 #
-# A post that does not reach Teams fails this run: there is no second channel, and GitHub's own
-# failure mail to whoever last edited the caller is the fallback (decided on #538).
+# A post Teams refuses fails this run: there is no second channel, and GitHub's own failure mail to
+# whoever last edited the caller is the fallback (decided on #538). Teams answers 202 before its flow
+# runs, so a post the flow drops afterwards is not seen here.
 
 on:
   workflow_call:
@@ -42,7 +43,7 @@ on:
         default: ''
     secrets:
       teams-webhook:
-        description: 'The Teams Workflows webhook URL of the Pipelines channel: the organisation secret TEAMS_PIPELINES_WEBHOOK_URL. Not required here so that a missing secret fails with a message that says so.'
+        description: 'The Teams Workflows webhook URL of the Pipelines channel: the organization secret TEAMS_PIPELINES_WEBHOOK_URL. Not required here so that a missing secret fails with a message that says so.'
         required: false
 
 permissions:

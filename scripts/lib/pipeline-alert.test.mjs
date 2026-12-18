@@ -1,6 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCard, pickErrors, shouldAlert, toWebhookMessage, MAX_CARD_BYTES, MAX_ERRORS_PER_JOB } from './pipeline-alert.mjs';
+import {
+  buildCard,
+  escapeCommandData,
+  pickErrors,
+  postWithRetry,
+  shouldAlert,
+  toWebhookMessage,
+  webhookProblem,
+  MAX_CARD_BYTES,
+  MAX_ERRORS_PER_JOB,
+} from './pipeline-alert.mjs';
 
 const run = {
   name: 'EasyLife Identity - Integration Tests',
@@ -107,4 +117,74 @@ test('the message has the shape the Teams Workflows trigger reads', () => {
   assert.equal(m.type, 'message');
   assert.equal(m.attachments[0].contentType, 'application/vnd.microsoft.card.adaptive');
   assert.deepEqual(m.attachments[0].content, { type: 'AdaptiveCard' });
+});
+
+test('a card under the limit says nothing about left-out lines', () => {
+  assert.ok(texts(buildCard(run, [])).every((x) => !/left out/.test(x)));
+});
+
+test('the jobs the caller did not read still count, with a next step', () => {
+  const t = texts(buildCard(run, [{ name: 'a', html_url: '', failedSteps: [], annotations: [] }], 11));
+  assert.ok(t.includes('…and 10 more failed job(s): open the run.'));
+});
+
+test('workflow-command text cannot start a command of its own', () => {
+  assert.equal(escapeCommandData('a%b\r\n::error::x'), 'a%25b%0D%0A::error::x');
+});
+
+test('the webhook check names the problem and never the URL', () => {
+  const good = 'https://x.example/invoke?api-version=1&sp=%2Ftriggers&sig=abc';
+  assert.equal(webhookProblem(good), '');
+  assert.equal(webhookProblem(''), 'is empty');
+  assert.equal(webhookProblem('not a url'), 'is not a URL');
+  assert.equal(webhookProblem('http://x.example/?sig=a'), 'is not https');
+  assert.match(webhookProblem('https://x.example/?a=1&amp;sig=a'), /&amp;/);
+  assert.equal(webhookProblem('https://x.example/?a=1'), 'has no sig parameter');
+});
+
+const url = 'https://x.example/invoke?sig=SECRET';
+const answer = (status, body = '') => ({ ok: status >= 200 && status < 300, status, text: async () => body });
+const fakeFetch = (...results) => {
+  const calls = [];
+  const impl = async (u, init) => {
+    calls.push({ u, init });
+    const r = results.shift();
+    if (r instanceof Error) throw r;
+    return r;
+  };
+  return { impl, calls };
+};
+
+test('a 202 is posted once', async () => {
+  const f = fakeFetch(answer(202));
+  const r = await postWithRetry(url, { a: 1 }, { fetchImpl: f.impl, delayMs: 0 });
+  assert.deepEqual(r, { ok: true, status: 202, detail: '' });
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].init.method, 'POST');
+  assert.equal(f.calls[0].init.body, '{"a":1}');
+});
+
+test('a network error, a 429 and a 5xx are tried once more', async () => {
+  for (const first of [new TypeError('fetch failed'), answer(429), answer(503)]) {
+    const f = fakeFetch(first, answer(202));
+    const r = await postWithRetry(url, {}, { fetchImpl: f.impl, delayMs: 0 });
+    assert.equal(r.ok, true);
+    assert.equal(f.calls.length, 2);
+  }
+});
+
+test('a 4xx is not retried, and two failures report the last one', async () => {
+  let f = fakeFetch(answer(400, 'bad card'));
+  assert.deepEqual(await postWithRetry(url, {}, { fetchImpl: f.impl, delayMs: 0 }), { ok: false, status: 400, detail: 'bad card' });
+  assert.equal(f.calls.length, 1);
+  f = fakeFetch(answer(500), answer(502, 'gateway'));
+  assert.deepEqual(await postWithRetry(url, {}, { fetchImpl: f.impl, delayMs: 0 }), { ok: false, status: 502, detail: 'gateway' });
+});
+
+test('a network error never repeats the URL', async () => {
+  const f = fakeFetch(new TypeError(`Failed to parse URL from ${url}`), new TypeError(`Failed to parse URL from ${url}`));
+  const r = await postWithRetry(url, {}, { fetchImpl: f.impl, delayMs: 0 });
+  assert.equal(r.status, 0);
+  assert.doesNotMatch(r.detail, /SECRET/);
+  assert.match(r.detail, /<webhook>/);
 });
