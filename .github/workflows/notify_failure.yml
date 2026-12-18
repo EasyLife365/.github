@@ -1,0 +1,82 @@
+name: Pipeline alert
+
+# Posts a failed pipeline run to the Teams Pipelines channel (EasyLife365/Operations#538).
+#
+# A repository calls this from its own .github/workflows/pipeline-alert.yml, on workflow_run, so
+# the workflows it watches stay as they are and every one of their jobs is covered:
+#
+#   on:
+#     workflow_run:
+#       workflows: ['EasyLife Identity - Integration Tests', '(INSIDERS) - Deploy', '(PRODUCTION) - Deploy', 'Security']
+#       types: [completed]
+#   permissions:
+#     actions: read
+#     checks: read
+#     contents: read
+#   jobs:
+#     alert:
+#       if: >-
+#         github.event.workflow_run.conclusion == 'failure' &&
+#         !contains(fromJSON('["pull_request","pull_request_target","merge_group"]'), github.event.workflow_run.event)
+#       uses: EasyLife365/.github/.github/workflows/notify_failure.yml@main
+#       with:
+#         run-id: ${{ github.event.workflow_run.id }}
+#         run-attempt: ${{ github.event.workflow_run.run_attempt }}
+#       secrets:
+#         teams-webhook: ${{ secrets.TEAMS_PIPELINES_WEBHOOK_URL }}
+#
+# A post Teams refuses fails this run: there is no second channel, and GitHub's own failure mail to
+# whoever last edited the caller is the fallback (decided on #538). Teams answers 202 before its flow
+# runs, so a post the flow drops afterwards is not seen here.
+
+on:
+  workflow_call:
+    inputs:
+      run-id:
+        description: 'The id of the failed run, github.event.workflow_run.id.'
+        required: true
+        type: string
+      run-attempt:
+        description: 'The failed attempt, github.event.workflow_run.run_attempt. Empty reads the latest.'
+        required: false
+        type: string
+        default: ''
+    secrets:
+      teams-webhook:
+        description: 'The Teams Workflows webhook URL of the Pipelines channel: the organization secret TEAMS_PIPELINES_WEBHOOK_URL. Not required here so that a missing secret fails with a message that says so.'
+        required: false
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+
+jobs:
+  alert:
+    name: Post to Teams
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The script comes from this file's own repository and commit, never the caller's:
+      # job.workflow_repository/job.workflow_sha name the reusable workflow (see pr_compliance.yml).
+      - name: Checkout the alert script
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .easylife-workflows
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/pipeline-alert.mjs
+            scripts/lib/pipeline-alert.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Post the failed run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ inputs.run-id }}
+          RUN_ATTEMPT: ${{ inputs.run-attempt }}
+          TEAMS_WEBHOOK_URL: ${{ secrets.teams-webhook }}
+        run: node .easylife-workflows/scripts/pipeline-alert.mjs
