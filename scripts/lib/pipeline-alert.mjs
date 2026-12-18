@@ -66,8 +66,9 @@ export function plain(text, run = {}, block = {}) {
  * @param {object} run        the failed attempt (GET /repos/{o}/{r}/actions/runs/{id}/attempts/{n})
  * @param {Array}  jobs       failed jobs to show: { name, html_url, failedSteps: string[], annotations: [] }
  * @param {number} totalJobs  how many jobs failed in all; more than jobs.length when the caller sliced
+ * @param {boolean} jobsUnread the jobs could not be read, so an empty list says nothing
  */
-export function buildCard(run, jobs, totalJobs = jobs.length) {
+export function buildCard(run, jobs, totalJobs = jobs.length, jobsUnread = false) {
   const repo = run.repository?.full_name ?? '';
   const repoName = run.repository?.name ?? repo;
   const workflow = run.name ?? 'Workflow';
@@ -108,7 +109,9 @@ export function buildCard(run, jobs, totalJobs = jobs.length) {
   if (totalJobs > shown.length) {
     body.push({ type: 'TextBlock', text: `…and ${totalJobs - shown.length} more failed job(s): open the run.`, wrap: true, isSubtle: true });
   }
-  if (totalJobs === 0) {
+  if (jobsUnread) {
+    body.push({ type: 'TextBlock', text: 'The failed jobs could not be read: open the run.', wrap: true, isSubtle: true });
+  } else if (totalJobs === 0) {
     body.push({ type: 'TextBlock', text: 'The run failed before any job reported a failure (a refused start or a cancelled dependency): open the run.', wrap: true, isSubtle: true });
   }
 
@@ -185,19 +188,48 @@ function retryable(status) {
   return status === 0 || status === 429 || status >= 500;
 }
 
+/** Cuts the URL and its sig out of a text that is about to be logged. */
+export function scrubWebhook(text, url) {
+  let out = String(text ?? '');
+  let sig = '';
+  try {
+    sig = new URL(url).searchParams.get('sig') ?? '';
+  } catch {
+    // not a URL: nothing more to cut than the text itself
+  }
+  for (const secret of [url, sig].filter((s) => s && s.length >= 8)) out = out.split(secret).join('<webhook>');
+  return out;
+}
+
 /**
- * Posts once, and once more after delayMs on a network error, a 429 or a 5xx.
- * Returns { ok, status, detail }; detail never contains the URL.
+ * Posts once, and once more after delayMs on a network error or timeout, a 429 or a 5xx.
+ * Returns { ok, status, detail }; detail never contains the URL or its sig.
  */
-export async function postWithRetry(url, message, { fetchImpl = fetch, delayMs = 5000 } = {}) {
+export async function postWithRetry(url, message, { fetchImpl = fetch, delayMs = 5000, timeoutMs = 20000 } = {}) {
   let result;
   for (let i = 0; i < 2; i++) {
+    let res;
     try {
-      const res = await fetchImpl(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(message) });
-      result = { ok: res.ok, status: res.status, detail: res.ok ? '' : (await res.text()).slice(0, 300) };
+      res = await fetchImpl(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(message),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
     } catch (e) {
-      // undici's own message can quote the URL ("Failed to parse URL from ..."): cut it out.
-      result = { ok: false, status: 0, detail: String(e?.cause?.code ?? e?.message ?? e).split(url).join('<webhook>').slice(0, 300) };
+      // A timeout or a network error. undici's own message can quote the URL ("Failed to parse URL from ...").
+      result = { ok: false, status: 0, detail: scrubWebhook(e?.cause?.code ?? (e?.name === 'TimeoutError' ? 'timed out' : e?.message) ?? e, url).slice(0, 300) };
+    }
+    if (res) {
+      let detail = '';
+      if (!res.ok) {
+        try {
+          detail = scrubWebhook(await res.text(), url).slice(0, 300);
+        } catch {
+          detail = '(no readable body)';
+        }
+      }
+      result = { ok: res.ok, status: res.status, detail };
     }
     if (result.ok || !retryable(result.status)) break;
     if (i === 0) await new Promise((r) => setTimeout(r, delayMs));

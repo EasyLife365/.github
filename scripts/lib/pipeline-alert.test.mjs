@@ -6,6 +6,7 @@ import {
   pickErrors,
   postWithRetry,
   shouldAlert,
+  scrubWebhook,
   toWebhookMessage,
   webhookProblem,
   MAX_CARD_BYTES,
@@ -142,7 +143,7 @@ test('the webhook check names the problem and never the URL', () => {
   assert.equal(webhookProblem('https://x.example/?a=1'), 'has no sig parameter');
 });
 
-const url = 'https://x.example/invoke?sig=SECRET';
+const url = 'https://x.example/invoke?sig=SECRETSIG123';
 const answer = (status, body = '') => ({ ok: status >= 200 && status < 300, status, text: async () => body });
 const fakeFetch = (...results) => {
   const calls = [];
@@ -187,4 +188,32 @@ test('a network error never repeats the URL', async () => {
   assert.equal(r.status, 0);
   assert.doesNotMatch(r.detail, /SECRET/);
   assert.match(r.detail, /<webhook>/);
+});
+
+test('a jobs read that failed is not reported as a run with no failed job', () => {
+  const t = texts(buildCard(run, [], 0, true));
+  assert.ok(t.includes('The failed jobs could not be read: open the run.'));
+  assert.ok(t.every((x) => !/before any job/.test(x)));
+});
+
+test('a refused answer that quotes the URL or its sig is cut', async () => {
+  const f = fakeFetch(answer(400, `bad request to ${url}, sig SECRETSIG123`));
+  const r = await postWithRetry(url, {}, { fetchImpl: f.impl, delayMs: 0 });
+  assert.doesNotMatch(r.detail, /SECRET/);
+  assert.equal(scrubWebhook('x SECRETSIG123 y', url), 'x <webhook> y');
+});
+
+test('a 4xx whose body cannot be read stays a 4xx and is not retried', async () => {
+  const f = fakeFetch({ ok: false, status: 404, text: async () => { throw new Error('stream'); } });
+  assert.deepEqual(await postWithRetry(url, {}, { fetchImpl: f.impl, delayMs: 0 }), { ok: false, status: 404, detail: '(no readable body)' });
+  assert.equal(f.calls.length, 1);
+});
+
+test('the post carries a timeout, and a timeout is retried', async () => {
+  const timeout = Object.assign(new Error('aborted'), { name: 'TimeoutError' });
+  const f = fakeFetch(timeout, answer(202));
+  const r = await postWithRetry(url, {}, { fetchImpl: f.impl, delayMs: 0 });
+  assert.equal(r.ok, true);
+  assert.equal(f.calls.length, 2);
+  assert.ok(f.calls[0].init.signal instanceof AbortSignal);
 });

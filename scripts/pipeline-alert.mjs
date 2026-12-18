@@ -49,7 +49,7 @@ if (!/^\d+$/.test(runId ?? '')) fail(`RUN_ID is not a run id: "${runId}".`);
 if (!dryRun) {
   const problem = webhookProblem(webhook);
   if (problem) {
-    fail(`The TEAMS_PIPELINES_WEBHOOK_URL secret ${problem}: the failure of ${lostRun()} reached no one. Open that run, and give this repository access to a correct organization secret.`);
+    fail(`The TEAMS_PIPELINES_WEBHOOK_URL secret ${problem}: the failure of ${lostRun()} reached no one. Open that run, and set the organization secret to the Teams Workflows URL (access for this repository included).`);
   }
 }
 
@@ -101,18 +101,20 @@ const attempt = requestedAttempt || run.run_attempt || 1;
 
 if (!shouldAlert(run)) {
   // The caller filters on the same rule; this only guards a manual call.
-  console.log(`Run ${runId} is ${run.event}/${run.conclusion}: no alert.`);
+  console.log(escapeCommandData(`Run ${runId} is ${run.event}/${run.conclusion}: no alert.`));
   process.exit(0);
 }
 
 let jobs = { shown: [], total: 0 };
+let jobsUnread = false;
 try {
   jobs = await failedJobs(attempt);
 } catch (e) {
-  warn(`Could not read the jobs of run ${runId}, sending the alert without them: ${e.message}`);
+  jobsUnread = true;
+  warn(`Could not read the jobs of ${lostRun()}, sending the alert without them: ${e.message}`);
 }
 
-const message = toWebhookMessage(buildCard(run, jobs.shown, jobs.total));
+const message = toWebhookMessage(buildCard(run, jobs.shown, jobs.total, jobsUnread));
 
 if (dryRun) {
   console.log(JSON.stringify(message, null, 2));
@@ -126,6 +128,6 @@ if (!res.ok) {
   fail(`The Teams webhook ${answer}. The failure of ${lostRun()} reached no one: open that run.`);
 }
 
-const line = `Alert for ${run.name} #${run.run_number} accepted by Teams (${jobs.total} failed job(s)).`;
+const line = escapeCommandData(`Alert for ${run.name} #${run.run_number} accepted by Teams (${jobsUnread ? 'jobs not read' : `${jobs.total} failed job(s)`}).`);
 console.log(line);
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);

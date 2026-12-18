@@ -140,7 +140,7 @@ lister runs under Node 24 from a copy outside the scanned workspace.
 (EasyLife365/Operations#538): the workflow, the repository, the trigger, the failed jobs and steps,
 the first line of each failure annotation (one per failed test, written by `scripts/test-summary.mjs`)
 and a link to the run. It is meant for scheduled integration tests, Production and Insiders deploys,
-and scheduled security scans; each repository that calls it is listed on the issue.
+and scheduled security scans. A code search for `notify_failure.yml` lists the repositories that call it.
 
 A repository adds one file, `.github/workflows/pipeline-alert.yml`, which listens on `workflow_run`
 and names the workflows it watches; the watched workflows themselves do not change, and every job
