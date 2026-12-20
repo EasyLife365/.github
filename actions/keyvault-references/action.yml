@@ -9,10 +9,14 @@ description: >-
 #   - uses: azure/login@v3
 #     with: { client-id: ..., tenant-id: ..., subscription-id: ... }
 #   - run: az deployment group create ...
-#   - uses: EasyLife365/.github/actions/keyvault-references@main
+#   - uses: EasyLife365/.github/actions/keyvault-references@<full commit sha>  # pinned, see below
 #     with:
 #       subscription-id: ${{ vars.SUBSCRIPTIONID }}
 #       resource-groups: rg-el-d-eu-api-we rg-el-d-eu-eng-we
+#
+# Pin it to a full commit sha, never @main: it runs inside a job that holds the deploy identity's Azure
+# sign-in, so whoever could change main of this public repository would otherwise run code with that access in
+# every caller. Dependabot (package-ecosystem github-actions) moves the pin forward in a reviewed pull request.
 #
 # Every input reaches the script through env, never through ${{ }} inside run: a value cannot become shell
 # code. The script validates each one again (a GUID, Azure's own name rules) before it calls Azure.
@@ -33,7 +37,7 @@ inputs:
     required: false
     default: 'false'
   timeout:
-    description: Seconds to keep retrying a reference that is not resolved.
+    description: Seconds to keep refreshing an app whose access to the vault is still denied (refresh mode only; check-only reads once).
     required: false
     default: '600'
   restart-wait:
@@ -64,6 +68,6 @@ runs:
         case "$KVR_CHECK_ONLY" in
           true) args+=(--check-only) ;;
           false) ;;
-          *) echo "::error title=Key Vault references::check-only must be 'true' or 'false', got '$KVR_CHECK_ONLY'."; exit 2 ;;
+          *) echo "::error title=Key Vault references::check-only must be 'true' or 'false'."; exit 2 ;;
         esac
         node "$KVR_SCRIPT" "${args[@]}"

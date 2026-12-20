@@ -184,7 +184,7 @@ the setting's value. Deploying the Bicep again does not help, because unchanged 
 again. This was the cause of the failure in the disaster recovery test (EasyLife365/Operations#310, cause in
 EasyLife365/Operations#321).
 
-**From a person's machine** (the `provision-environment-*` scripts run here, so does a recovery). It needs
+**From a person's machine** (the `provision-environment-*` scripts run there, and so does a recovery). It needs
 Node 20 or later and a signed-in Azure CLI; the CLI only gives the token. The subscription is always
 explicit, so the default `az` context is never used:
 
@@ -193,15 +193,20 @@ node scripts/keyvault-references.mjs --subscription <id> --resource-group <rg> [
 node scripts/keyvault-references.mjs --subscription <id> --resource-group <rg> --check-only   # read only
 ```
 
-**From a workflow**, in the job that deployed the Bicep, after `azure/login`:
+**From a workflow**, in the job that deployed the Bicep, after `azure/login`, **pinned to a full commit sha**:
 
 ```yaml
-- uses: EasyLife365/.github/actions/keyvault-references@main
+- uses: EasyLife365/.github/actions/keyvault-references@<full commit sha>
   with:
     subscription-id: ${{ vars.SUBSCRIPTIONID }}
     resource-groups: rg-el-d-eu-api-we rg-el-d-eu-eng-we
     # apps, check-only ('true'), timeout (600), restart-wait (150) are optional
 ```
+
+Never `@main` here, unlike the reusable workflows above: the action runs inside a job that holds the deploy
+identity's Azure sign-in, so whoever could change `main` of this public repository would otherwise run code with
+that access in every caller. Dependabot (the `github-actions` ecosystem, which the product repositories have)
+moves the pin forward in a pull request that is reviewed like any other.
 
 What it does, and what to know:
 
@@ -212,9 +217,14 @@ What it does, and what to know:
 - **A refresh restarts the app.** The platform restarts every refreshed app by itself, about 2 minutes after
   the call. The command then waits `--restart-wait` seconds (default 150, `0` to skip), so a health check
   run after it sees the new process. `--check-only` reads the status and restarts nothing.
-- **It retries.** A new role assignment takes minutes to apply (about 1 minute in the live test), so an app
-  whose references are not all resolved is refreshed again every `--interval` seconds (default 30) until
-  `--timeout` (default 600). Only those apps are refreshed again.
+- **It retries only what waiting can heal** (refresh mode only; `--check-only` reads once). A new role
+  assignment can take a minute or more to apply (about 1 minute in the live test), so an app with a reference
+  in `AccessToKeyVaultDenied` (or `FetchTimedOut`) is refreshed again every `--interval` seconds (default 30,
+  command only) until `--timeout` (default 600). Each of those refreshes restarts the app, which is not
+  working anyway while its access is denied. A reference that waiting cannot heal (`SecretNotFound`,
+  `VaultNotFound`, a wrong syntax, no identity) is reported at once and its app is not refreshed again.
+- **Calls to Azure** time out after 60 seconds and are tried up to 4 times on a 429, a 5xx or a network
+  error. Paging links are followed only on `management.azure.com`, the one host that gets the token.
 - **Exit codes:** `0` every reference is resolved; `1` one is still not resolved, and each is named with its
   status (`AccessToKeyVaultDenied`, `SecretNotFound`, ...) and Azure's reason; `2` a wrong argument, no
   `az` sign-in, a resource group or an `--app` that does not exist, or Azure refused a call. Nothing is

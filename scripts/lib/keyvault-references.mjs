@@ -18,10 +18,21 @@ export const RESOLVED = 'Resolved';
 /** Flex Consumption apps list every reference twice, once with this prefix. */
 const FLEX_DUPLICATE_PREFIX = 'APPSETTING_';
 
+/**
+ * The statuses that can turn into Resolved by waiting: a role assignment that has not applied yet, or a read
+ * that timed out. Only an app with one of these is refreshed again, because every refresh restarts the app;
+ * a missing secret or vault, a wrong syntax or a missing identity does not heal by waiting and fails at once.
+ */
+export const RETRYABLE = new Set(['AccessToKeyVaultDenied', 'FetchTimedOut', 'Initialized', 'Unknown']);
+
+export const ARM = 'https://management.azure.com';
+
 export const DEFAULTS = Object.freeze({
   timeoutSeconds: 600,
   intervalSeconds: 30,
   restartWaitSeconds: 150,
+  requestTimeoutSeconds: 60,
+  requestAttempts: 4,
 });
 
 export const USAGE = `Usage: node scripts/keyvault-references.mjs --subscription <id> --resource-group <name> [--resource-group <name> ...]
@@ -31,11 +42,13 @@ export const USAGE = `Usage: node scripts/keyvault-references.mjs --subscription
   --resource-group   a resource group whose App Service and Function apps are checked; repeat for several
   --app              only these apps of the resource groups; repeat for several (default: every app)
   --check-only       read the status only: no refresh, so no app restarts
-  --timeout          how long to keep retrying a reference that is not resolved (default ${DEFAULTS.timeoutSeconds})
-  --interval         seconds between two attempts (default ${DEFAULTS.intervalSeconds})
+  --timeout          refresh mode only: how long to keep refreshing an app whose access to the vault is still denied
+                     (default ${DEFAULTS.timeoutSeconds}); --check-only reads once
+  --interval         refresh mode only: seconds between two refreshes of such an app (default ${DEFAULTS.intervalSeconds})
   --restart-wait     seconds to wait after the refresh for the platform to restart the apps (default ${DEFAULTS.restartWaitSeconds}, 0 = do not wait)
 
-Exit codes: 0 every reference is resolved, 1 a reference is still not resolved, 2 wrong arguments or Azure refused a call.`;
+Exit codes: 0 every reference is resolved; 1 a reference is still not resolved; 2 a wrong argument, no az sign-in,
+a resource group or --app that does not exist, or Azure refused a call.`;
 
 const GUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 // Azure's own rules: resource group names 1-90 of letters, digits, _ - . ( ) and not ending in a dot; app names 2-60 of letters, digits and -.
@@ -101,6 +114,10 @@ export function parseArgs(argv) {
   const badApp = options.apps.findIndex((a) => !APP.test(a ?? ''));
   if (badApp !== -1) return { error: `"${options.apps[badApp] ?? ''}" is not an app name.` };
   if (options.intervalSeconds === 0) return { error: '--interval must be at least 1 second.' };
+  // A group or app named twice is read once (Azure compares these names without regard to case).
+  const unique = (list) => [...new Map(list.map((v) => [v.toLowerCase(), v])).values()];
+  options.resourceGroups = unique(options.resourceGroups);
+  options.apps = unique(options.apps);
   return { options };
 }
 
@@ -151,10 +168,99 @@ export const paths = {
 /** Deployment slots are separate sites/slots resources and are not listed here; only the production slot of an app is checked. */
 export function selectSites(sites, apps) {
   const wanted = new Set(apps.map((a) => a.toLowerCase()));
-  return sites
-    .filter((s) => wanted.size === 0 || wanted.has(String(s.name).toLowerCase()))
-    .map((s) => ({ id: s.id, name: s.name, kind: s.kind ?? '' }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const byId = new Map();
+  for (const s of sites) {
+    if (wanted.size === 0 || wanted.has(String(s.name).toLowerCase())) byId.set(String(s.id).toLowerCase(), { id: s.id, name: s.name, kind: s.kind ?? '' });
+  }
+  return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * The path of a nextLink, or null when there is none. The bearer token only ever goes to Resource Manager, so a
+ * link to any other origin is refused rather than followed.
+ */
+export function nextPath(nextLink) {
+  if (!nextLink) return null;
+  const url = new URL(nextLink);
+  if (url.origin !== ARM) throw new Error(`Refused a nextLink outside ${ARM}: ${url.origin}`);
+  return `${url.pathname}${url.search}`;
+}
+
+/**
+ * A client for Azure Resource Manager: get(path) and post(path) return the parsed body and throw on an error
+ * answer, with the HTTP status on error.status.
+ *
+ * Every request has a timeout. A 429, a 5xx, a timeout or a network error is tried again (requestAttempts in
+ * all, waiting Retry-After or 2, 4, 8 s); a 401 gets one new token, because a token can run out during a long
+ * wait. Anything else is reported as Azure gave it. fetchImpl, getToken and sleep are passed in for the tests.
+ */
+export function createArmClient({ fetchImpl, getToken, sleep, requestTimeoutSeconds = DEFAULTS.requestTimeoutSeconds, requestAttempts = DEFAULTS.requestAttempts }) {
+  let token = getToken();
+  async function call(method, path) {
+    let renewed = false;
+    for (let attempt = 1; ; attempt++) {
+      let res;
+      try {
+        res = await fetchImpl(`${ARM}${path}`, {
+          method,
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(requestTimeoutSeconds * 1000),
+        });
+      } catch (e) {
+        if (attempt < requestAttempts) {
+          await sleep(2 ** attempt * 1000);
+          continue;
+        }
+        throw new Error(`${method} ${path.split('?')[0]}: no answer after ${requestAttempts} attempts (${e.name}: ${e.message})`);
+      }
+      if (res.ok) {
+        const text = await res.text();
+        return text ? JSON.parse(text) : {};
+      }
+      if (res.status === 401 && !renewed) {
+        renewed = true;
+        token = getToken();
+        continue;
+      }
+      if ((res.status === 429 || res.status >= 500) && attempt < requestAttempts) {
+        const retryAfter = Number(res.headers?.get?.('retry-after'));
+        await sleep((Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 60) : 2 ** attempt) * 1000);
+        continue;
+      }
+      const body = await res.text();
+      const error = new Error(`${method} ${path.split('?')[0]}: ${res.status} ${body.slice(0, 500)}`);
+      error.status = res.status;
+      throw error;
+    }
+  }
+  return { get: (path) => call('GET', path), post: (path) => call('POST', path) };
+}
+
+/**
+ * Every App Service and Function app of the resource groups, all pages. A resource group that does not exist
+ * throws an error with notFound set to its name, before anything is refreshed.
+ */
+export async function listSites(client, subscription, groups) {
+  const sites = [];
+  for (const group of groups) {
+    let next = paths.sites(subscription, group);
+    while (next) {
+      let page;
+      try {
+        page = await client.get(next);
+      } catch (e) {
+        if (e.status === 404) {
+          const notFound = new Error(`Resource group "${group}" was not found in subscription ${subscription}. Nothing was refreshed.`);
+          notFound.notFound = group;
+          throw notFound;
+        }
+        throw e;
+      }
+      sites.push(...(page.value ?? []));
+      next = nextPath(page.nextLink);
+    }
+  }
+  return sites;
 }
 
 /** The apps asked for with --app that no resource group holds. */
@@ -172,8 +278,10 @@ export function missingApps(sites, apps) {
  * The first pass reads every site, so a site without references is skipped and never refreshed (a refresh
  * restarts the app). In refresh mode every site with references is then refreshed once, whatever its status:
  * a reference can show Resolved and still hold an old value, for example after a certificate was synced again
- * in a recovery. A site whose references are not all resolved is refreshed again every interval until the
- * timeout, because a new role assignment takes minutes to apply.
+ * in a recovery. Then only a site with a reference whose status can heal by waiting (RETRYABLE, above all
+ * AccessToKeyVaultDenied while a new role assignment applies) is refreshed again every interval until the
+ * timeout. A site whose only problems cannot heal that way (a missing secret, a wrong syntax) is not refreshed
+ * again, so it is not restarted again and again; it is reported at once.
  */
 export async function syncReferences({ client, sites, checkOnly, timeoutSeconds, intervalSeconds, now, sleep, log }) {
   const results = new Map();
@@ -188,28 +296,30 @@ export async function syncReferences({ client, sites, checkOnly, timeoutSeconds,
     results.set(site.name, { name: site.name, references, skipped: false, site });
   }
 
-  const pending = () => [...results.values()].filter((r) => !r.skipped && !isResolved(r.references));
+  // Waiting helps a site only while one of its unresolved references has a status that can heal by waiting.
+  const pending = () => [...results.values()].filter((r) => !r.skipped && r.references.some((x) => x.status !== RESOLVED && RETRYABLE.has(x.status)));
   const started = now();
 
-  if (!checkOnly) {
-    for (const result of results.values()) {
-      if (result.skipped) continue;
-      const answer = await client.post(paths.refresh(result.site.id));
-      result.references = collapseReferences(answer?.value);
-      result.refreshed = true;
-    }
-  }
+  // A refresh answer that lists no references is not taken as "all resolved" (every() on an empty list is true):
+  // the site had references a moment ago, so its status is read again, and a site that still lists none is an error.
+  const refresh = async (result) => {
+    let references = collapseReferences((await client.post(paths.refresh(result.site.id)))?.value);
+    if (references.length === 0) references = collapseReferences((await client.get(paths.references(result.site.id)))?.value);
+    if (references.length === 0) throw new Error(`${result.name}: the refresh answered with no Key Vault references, and so did a second read, although the app has ${result.references.length}.`);
+    result.references = references;
+    result.refreshed = true;
+  };
 
   // Check-only reads once: retrying a read changes nothing, because only a refresh or a settings change makes App Service read the vault again.
   if (!checkOnly) {
+    for (const result of results.values()) {
+      if (!result.skipped) await refresh(result);
+    }
     while (pending().length > 0 && (now() - started) / 1000 + intervalSeconds <= timeoutSeconds) {
       const waiting = pending();
-      log(`waiting ${intervalSeconds}s for ${waiting.length} app(s) with references not resolved: ${waiting.map((r) => r.name).join(', ')}`);
+      log(`waiting ${intervalSeconds}s for ${waiting.length} app(s) whose access to the vault is not resolved yet: ${waiting.map((r) => r.name).join(', ')}`);
       await sleep(intervalSeconds * 1000);
-      for (const result of waiting) {
-        const answer = await client.post(paths.refresh(result.site.id));
-        result.references = collapseReferences(answer?.value);
-      }
+      for (const result of waiting) await refresh(result);
     }
   }
 
