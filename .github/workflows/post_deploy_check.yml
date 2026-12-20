@@ -1,0 +1,191 @@
+name: Post-deploy check
+
+# Checks Insiders or Production right after a deploy, without signing in (EasyLife365/Operations#651).
+#
+# A product's Insiders and Production deploy workflow calls this as its last job, after every deploy
+# job, so nobody has to start it:
+#
+#   permissions:            # the caller's top level; a called workflow cannot raise them
+#     actions: read         # the logs job reads when this run started
+#     contents: read
+#     id-token: write       # the logs job signs in to Azure with the read-only role
+#   jobs:
+#     post-deploy-check:
+#       name: Post-deploy check
+#       needs: [deploy-backend, deploy-app-primary, deploy-app-secondary]
+#       uses: EasyLife365/.github/.github/workflows/post_deploy_check.yml@main
+#       with:
+#         ring: Insiders
+#         health-urls: |
+#           https://api.insiders.easylife365.cloud/identity/health
+#         frontend-urls: |
+#           https://identity.insiders.easylife365.cloud/
+#         app-insights-app-id: 5256658f-77c1-472c-a499-450592106269
+#         role-names: eid-i-eng-api-ne
+#         log-environment: Insiders
+#
+# Two jobs, independent of each other:
+#   Endpoints  every health URL answers 200, and every frontend answers its page and the main script
+#              the page references (a static app answers 200 with index.html for any path, so the page
+#              alone proves little). Anonymous: no token, no cookie, no redirect followed. No Azure
+#              sign-in and no environment, so it never waits for an approval.
+#   Logs       waits delay-minutes for the logs to arrive, signs in to Azure in log-environment and
+#              looks in App Insights for a ConfigurationInvalid line (Operations#650) that one of
+#              role-names logged since this run started. The identity of that environment needs a
+#              read-only role on the App Insights resource of its ring only (Monitoring Reader).
+#
+# Report-only by default: a problem is written to the job summary and as a warning, and the
+# workflow does not fail. enforce: true fails the job instead. Nothing is rolled back either way:
+# a person decides on the release issue. A call from a pull_request run is not intended: the check
+# reads a ring, not a change.
+
+on:
+  workflow_call:
+    inputs:
+      ring:
+        description: 'The ring that was deployed, Insiders or Production. Used in the report only.'
+        required: true
+        type: string
+      health-urls:
+        description: 'Health endpoint URLs through the public Front Door host name, one per line. Each must answer 200.'
+        required: true
+        type: string
+      frontend-urls:
+        description: 'Frontend page URLs, one per line. Each page must answer 200 with HTML, and its main script 200 from the same host. Empty checks no frontend.'
+        required: false
+        type: string
+        default: ''
+      app-insights-app-id:
+        description: 'The application id of the ring''s App Insights resource (ApplicationId in its connection string). Needed with role-names.'
+        required: false
+        type: string
+        default: ''
+      role-names:
+        description: 'The cloud_RoleName of each host the deploy changed, one per line. Empty skips the logs job.'
+        required: false
+        type: string
+        default: ''
+      log-environment:
+        description: 'The environment whose AADAPPID signs in to read the logs. Needed with role-names.'
+        required: false
+        type: string
+        default: ''
+      deploy-started-at:
+        description: 'ISO 8601 UTC time the deploy started, for example 2026-12-20T07:00:00Z. Empty takes the start of this run attempt.'
+        required: false
+        type: string
+        default: ''
+      delay-minutes:
+        description: 'Minutes the logs job waits for the logs to arrive before it reads them (0 to 15).'
+        required: false
+        type: number
+        default: 5
+      enforce:
+        description: 'true fails the job when a check finds a problem. false (the default) only reports it.'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  endpoints:
+    name: Endpoints
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The script comes from this file's own repository and commit, never the caller's:
+      # job.workflow_repository/job.workflow_sha name the reusable workflow (see pr_compliance.yml).
+      - name: Checkout the check script
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .easylife-workflows
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/post-deploy-check.mjs
+            scripts/lib/post-deploy-check.mjs
+            scripts/lib/pipeline-alert.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Check the endpoints
+        env:
+          RING: ${{ inputs.ring }}
+          ENFORCE: ${{ inputs.enforce }}
+          HEALTH_URLS: ${{ inputs.health-urls }}
+          FRONTEND_URLS: ${{ inputs.frontend-urls }}
+          ROLE_NAMES: ${{ inputs.role-names }}
+          LOG_ENVIRONMENT: ${{ inputs.log-environment }}
+        run: node .easylife-workflows/scripts/post-deploy-check.mjs endpoints
+
+  logs:
+    name: Logs
+    if: inputs.role-names != '' && inputs.log-environment != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ inputs.log-environment }}
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout the check script
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .easylife-workflows
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/post-deploy-check.mjs
+            scripts/lib/post-deploy-check.mjs
+            scripts/lib/pipeline-alert.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Wait for the logs to arrive
+        env:
+          DELAY_MINUTES: ${{ inputs.delay-minutes }}
+        run: |
+          if ! [[ "${DELAY_MINUTES}" =~ ^[0-9]+$ ]] || (( DELAY_MINUTES > 15 )); then
+            echo "::error title=Post-deploy check::delay-minutes must be a whole number from 0 to 15, not ${DELAY_MINUTES}."
+            exit 1
+          fi
+          echo "Waiting ${DELAY_MINUTES} minutes before reading App Insights."
+          sleep $(( DELAY_MINUTES * 60 ))
+
+      # Signs in without a subscription: the query names the App Insights resource by its application
+      # id, so the identity needs nothing but the read-only role on that resource. Report-only goes on
+      # when the sign-in fails, so the next step can report it.
+      - name: Sign in to Azure
+        id: login
+        continue-on-error: ${{ !inputs.enforce }}
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AADAPPID }}
+          tenant-id: ${{ vars.TENANTID }}
+          allow-no-subscriptions: true
+
+      - name: Add the App Insights extension
+        id: extension
+        if: steps.login.outcome == 'success'
+        continue-on-error: ${{ !inputs.enforce }}
+        run: az extension add --name application-insights --only-show-errors
+
+      - name: Check the start-up configuration
+        if: ${{ !cancelled() && steps.login.outcome != 'skipped' }}
+        env:
+          RING: ${{ inputs.ring }}
+          ENFORCE: ${{ inputs.enforce }}
+          SIGN_IN: ${{ steps.login.outcome }}
+          APP_INSIGHTS_APP_ID: ${{ inputs.app-insights-app-id }}
+          ROLE_NAMES: ${{ inputs.role-names }}
+          DEPLOY_STARTED_AT: ${{ inputs.deploy-started-at }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: node .easylife-workflows/scripts/post-deploy-check.mjs logs
