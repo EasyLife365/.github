@@ -23,6 +23,7 @@ Every repository calls these rather than copying the steps, so a fix lands once.
 | `hotfix_branch.yml` | Create `hotfix/vX.Y.N` from the tag that runs on a ring |
 | `azure-storage-sync.yml` | Sync blob storage between rings |
 | `notify_failure.yml` | Post a failed run to the Teams Pipelines channel; see "Pipeline alerts" below |
+| `post_deploy_check.yml` | Check Insiders or Production after a deploy, without signing in to the product; see "Post-deploy checks" below |
 | **`pr_compliance.yml`** | **Deterministic pull request checks — the facts** |
 | **`pr_code_review.yml`** | **The EasyLife 365 review standard, run on the pull request — the judgement** |
 | **`pr_agent_review.yml`** | **Verifies a Claude review exists for the pull request — the gate** |
@@ -237,6 +238,63 @@ What it does, and what to know:
 - **Permissions:** the caller needs to read the apps and write their configuration, which the identity
   that deploys the Bicep has (verified with an account that holds Contributor). The check-only mode was not
   tried with a Reader-only identity.
+
+### Post-deploy checks
+
+`post_deploy_check.yml` checks Insiders or Production right after a deploy, without signing in to
+the product (EasyLife365/Operations#651). A product's Insiders and Production deploy workflows call
+it as their last job, after every deploy job, so nobody has to start it. The caller template is at
+the top of `post_deploy_check.yml`.
+
+Two jobs run side by side:
+
+- **Endpoints:** each URL in `health-urls` answers 200, and each page in `frontend-urls` answers
+  with HTML and its main script answers too. A static app answers 200 with its `index.html` for any
+  path, so the page alone proves little: the script proves the deployed bundle is complete. List
+  the routes customers use (`https://api.<ring>/identity/health`), not `/svc/...`, which fall under
+  the Front Door limit for inter-service calls, and the final URL of a page, since a redirect is
+  reported, not followed. Each call is anonymous (no token, no cookie), waits up to 30 s and is
+  tried three times, because a host that has just started can answer slowly. This job signs in
+  nowhere and uses no environment, so it never waits for an approval.
+- **Logs:** waits `delay-minutes` (5 by default) for the logs to arrive, signs in to Azure as the
+  `AADAPPID` of `log-environment`, and looks in the ring's App Insights resource for a
+  `ConfigurationInvalid:` line (Operations#650) that one of `role-names` logged since the run
+  started. It names each setting it finds. A host that did not start logs nothing; the endpoint job
+  covers that.
+
+- **Report-only by default.** A problem is written to the job summary and as a warning, and the
+  workflow does not fail. `enforce: true` fails the job instead; #651 has each product turn it on
+  after its first two Production releases with the check. A problem with the inputs is a problem of
+  the check and follows `enforce` too. Nothing is ever rolled back: a person decides on the release
+  issue.
+- **A reader environment for the logs.** `log-environment` is an environment of its own per ring,
+  for example `Insiders Check`: no required reviewers, deployments limited to `v*` tags, and an
+  `AADAPPID` whose identity holds only **Monitoring Reader** on the App Insights resource of its
+  ring (`ai-i-we` for Insiders, `ai-p-we` for Production), with a federated credential for that
+  environment only. The sign-in uses no subscription, so nothing else is needed. Without reviewers,
+  only the tag policy keeps other runs from this identity, so a tag ruleset must limit who may push
+  `v*` tags; Monitoring Reader reads all of the ring's telemetry, personal data included, so list the
+  identity with the privileged identities. The logs job runs only for a run from a `v*` tag; for any
+  other run the endpoint job says the logs were not read. Passing the deploy environment
+  (`Insiders`, `Production`) works too, but then the deploy identity, which can write to the ring,
+  signs in here, and the job waits for that environment's approval once more.
+- **Permissions.** The calling job grants `actions: read`, `contents: read` and `id-token: write`;
+  the endpoint job uses `contents: read` only.
+- **What the run reads.** The endpoint job reads the status of each URL, and of a page its script
+  address. The log job reads the host name, the setting name, the number of lines and the time,
+  never the log message, and writes them to the job summary of the caller's run. No secret and no
+  setting value is read.
+
+Run the endpoint check by hand, or print the log query a run would send:
+
+```bash
+RING=Insiders HEALTH_URLS=https://api.insiders.easylife365.cloud/identity/health \
+  FRONTEND_URLS=https://identity.insiders.easylife365.cloud/ \
+  node scripts/post-deploy-check.mjs endpoints
+
+APP_INSIGHTS_APP_ID=<application id> ROLE_NAMES=eid-i-eng-api-ne DEPLOY_STARTED_AT=2026-12-20T07:00:00Z \
+  node scripts/post-deploy-check.mjs logs --dry-run
+```
 
 ### React pipeline options
 
@@ -531,3 +589,4 @@ Prerequisites, the rules the review applies, and the rollout order are documente
 | `scripts/pr-compliance.mjs` | The deterministic pull request checks run by `pr_compliance.yml` |
 | `scripts/pr-agent-review.mjs` | The agent-review check run by `pr_agent_review.yml` |
 | `scripts/keyvault-references.mjs` | Refreshes and checks the Key Vault references of a ring's apps; wrapped by the action `actions/keyvault-references`. See "Key Vault references after provisioning" |
+| `scripts/post-deploy-check.mjs` | The check after a deploy run by `post_deploy_check.yml` |
