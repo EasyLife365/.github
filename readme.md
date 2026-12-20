@@ -206,7 +206,8 @@ node scripts/keyvault-references.mjs --subscription <id> --resource-group <rg> -
 Never `@main` here, unlike the reusable workflows above: the action runs inside a job that holds the deploy
 identity's Azure sign-in, so whoever could change `main` of this public repository would otherwise run code with
 that access in every caller. Dependabot (the `github-actions` ecosystem, which the product repositories have)
-moves the pin forward in a pull request that is reviewed like any other.
+moves the pin forward in a pull request. Dependency updates skip the agent review, so the person who merges it
+reads what changed in this repository between the two shas first.
 
 What it does, and what to know:
 

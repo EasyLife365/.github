@@ -16,7 +16,8 @@ description: >-
 #
 # Pin it to a full commit sha, never @main: it runs inside a job that holds the deploy identity's Azure
 # sign-in, so whoever could change main of this public repository would otherwise run code with that access in
-# every caller. Dependabot (package-ecosystem github-actions) moves the pin forward in a reviewed pull request.
+# every caller. Dependabot (package-ecosystem github-actions) moves the pin forward in a pull request; dependency
+# updates skip the agent review, so whoever merges it reads what changed in this repository between the two shas.
 #
 # Every input reaches the script through env, never through ${{ }} inside run: a value cannot become shell
 # code. The script validates each one again (a GUID, Azure's own name rules) before it calls Azure.
