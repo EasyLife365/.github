@@ -271,7 +271,10 @@ Two jobs run side by side:
   for example `Insiders Check`: no required reviewers, deployments limited to `v*` tags, and an
   `AADAPPID` whose identity holds only **Monitoring Reader** on the App Insights resource of its
   ring (`ai-i-we` for Insiders, `ai-p-we` for Production), with a federated credential for that
-  environment only. The sign-in uses no subscription, so nothing else is needed. Passing the deploy
+  environment only. The sign-in uses no subscription, so nothing else is needed. Without reviewers,
+  only the tag policy keeps other runs from this identity, so a tag ruleset must limit who may
+  push `v*` tags; Monitoring Reader reads all of the ring's telemetry, personal data included, so
+  list the identity with the privileged identities. Passing the deploy
   environment (`Insiders`, `Production`) works too, but then the deploy identity, which can write
   to the ring, signs in here, and the job waits for that environment's approval once more.
 - **Permissions.** The calling job grants `actions: read`, `contents: read` and `id-token: write`;
