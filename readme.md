@@ -170,6 +170,63 @@ GH_TOKEN=$(gh auth token) REPOSITORY=EasyLife365/EasyLife365-Identity RUN_ID=<ru
   node scripts/pipeline-alert.mjs --dry-run
 ```
 
+### Key Vault references after provisioning
+
+`scripts/keyvault-references.mjs` refreshes the Key Vault references (`@Microsoft.KeyVault(...)` app settings)
+of every App Service and Function app in the resource groups it is given, and fails when one is still not
+resolved (EasyLife365/.github#214). Run it after a ring is provisioned or recovered.
+
+**Why.** Our Bicep writes an app's settings, Key Vault references included, when it creates the app, and
+grants the app's identity its role on the vault afterwards. On a new or recreated app the first read of each
+reference therefore fails, and App Service keeps that failure: in the live test it was still
+`AccessToKeyVaultDenied` 6.5 hours after the role was granted, and the app received the raw reference text as
+the setting's value. Deploying the Bicep again does not help, because unchanged settings are not written
+again. This was the cause of the failure in the disaster recovery test (EasyLife365/Operations#310, cause in
+EasyLife365/Operations#321).
+
+**From a person's machine** (the `provision-environment-*` scripts run here, so does a recovery). It needs
+Node 20 or later and a signed-in Azure CLI; the CLI only gives the token. The subscription is always
+explicit, so the default `az` context is never used:
+
+```bash
+node scripts/keyvault-references.mjs --subscription <id> --resource-group <rg> [--resource-group <rg> ...]
+node scripts/keyvault-references.mjs --subscription <id> --resource-group <rg> --check-only   # read only
+```
+
+**From a workflow**, in the job that deployed the Bicep, after `azure/login`:
+
+```yaml
+- uses: EasyLife365/.github/actions/keyvault-references@main
+  with:
+    subscription-id: ${{ vars.SUBSCRIPTIONID }}
+    resource-groups: rg-el-d-eu-api-we rg-el-d-eu-eng-we
+    # apps, check-only ('true'), timeout (600), restart-wait (150) are optional
+```
+
+What it does, and what to know:
+
+- **Every app with references is refreshed**, whatever status it shows, through the documented
+  `POST <app>/config/configreferences/appsettings/refresh`. A reference can show `Resolved` and still hold
+  an old value, for example after a certificate was synced again in a recovery; only a refresh replaces it.
+  An app without references is skipped.
+- **A refresh restarts the app.** The platform restarts every refreshed app by itself, about 2 minutes after
+  the call. The command then waits `--restart-wait` seconds (default 150, `0` to skip), so a health check
+  run after it sees the new process. `--check-only` reads the status and restarts nothing.
+- **It retries.** A new role assignment takes minutes to apply (about 1 minute in the live test), so an app
+  whose references are not all resolved is refreshed again every `--interval` seconds (default 30) until
+  `--timeout` (default 600). Only those apps are refreshed again.
+- **Exit codes:** `0` every reference is resolved; `1` one is still not resolved, and each is named with its
+  status (`AccessToKeyVaultDenied`, `SecretNotFound`, ...) and Azure's reason; `2` a wrong argument, no
+  `az` sign-in, a resource group or an `--app` that does not exist, or Azure refused a call. Nothing is
+  refreshed on a `2` found before the first refresh.
+- **Flex Consumption** apps list every reference a second time with an `APPSETTING_` prefix; the copy is
+  counted once, and the setting is resolved only when both copies are.
+- **Not covered:** deployment slots (only the production slot of an app is checked) and references in
+  connection strings (our Bicep uses app settings only).
+- **Permissions:** the caller needs to read the apps and write their configuration, which the identity
+  that deploys the Bicep has (verified with an account that holds Contributor). The check-only mode was not
+  tried with a Reader-only identity.
+
 ### React pipeline options
 
 Four opt-in inputs make a large React library's pull request CI faster without dropping a test. Each
@@ -462,3 +519,4 @@ Prerequisites, the rules the review applies, and the rollout order are documente
 | `scripts/check-wcag.mjs` | Accessibility rules for the WCAG check |
 | `scripts/pr-compliance.mjs` | The deterministic pull request checks run by `pr_compliance.yml` |
 | `scripts/pr-agent-review.mjs` | The agent-review check run by `pr_agent_review.yml` |
+| `scripts/keyvault-references.mjs` | Refreshes and checks the Key Vault references of a ring's apps; wrapped by the action `actions/keyvault-references`. See "Key Vault references after provisioning" |

@@ -1,0 +1,69 @@
+name: Refresh Key Vault references
+description: >-
+  Refreshes the Key Vault references of the App Service and Function apps in the given resource groups and
+  fails the job when one is still not resolved (EasyLife365/.github#214). Run it in a job that is already
+  signed in with azure/login, after the Bicep deployment.
+
+# Usage, in the job that deployed the Bicep:
+#
+#   - uses: azure/login@v3
+#     with: { client-id: ..., tenant-id: ..., subscription-id: ... }
+#   - run: az deployment group create ...
+#   - uses: EasyLife365/.github/actions/keyvault-references@main
+#     with:
+#       subscription-id: ${{ vars.SUBSCRIPTIONID }}
+#       resource-groups: rg-el-d-eu-api-we rg-el-d-eu-eng-we
+#
+# Every input reaches the script through env, never through ${{ }} inside run: a value cannot become shell
+# code. The script validates each one again (a GUID, Azure's own name rules) before it calls Azure.
+
+inputs:
+  subscription-id:
+    description: The subscription id of the resource groups.
+    required: true
+  resource-groups:
+    description: The resource groups whose apps are checked, separated by spaces, commas or line breaks.
+    required: true
+  apps:
+    description: Only these apps of the resource groups, separated by spaces, commas or line breaks. Empty means every app.
+    required: false
+    default: ''
+  check-only:
+    description: "'true' reads the status only: no refresh, so no app restarts."
+    required: false
+    default: 'false'
+  timeout:
+    description: Seconds to keep retrying a reference that is not resolved.
+    required: false
+    default: '600'
+  restart-wait:
+    description: Seconds to wait after the refresh for the platform to restart the apps (0 = do not wait).
+    required: false
+    default: '150'
+
+runs:
+  using: composite
+  steps:
+    - name: Refresh and check the Key Vault references
+      shell: bash
+      env:
+        KVR_SCRIPT: ${{ github.action_path }}/../../scripts/keyvault-references.mjs
+        KVR_SUBSCRIPTION: ${{ inputs.subscription-id }}
+        KVR_RESOURCE_GROUPS: ${{ inputs.resource-groups }}
+        KVR_APPS: ${{ inputs.apps }}
+        KVR_CHECK_ONLY: ${{ inputs.check-only }}
+        KVR_TIMEOUT: ${{ inputs.timeout }}
+        KVR_RESTART_WAIT: ${{ inputs.restart-wait }}
+      run: |
+        set -euo pipefail
+        # The lists below are split on purpose; -f stops a * or ? in a value from expanding to file names.
+        set -f
+        args=(--subscription "$KVR_SUBSCRIPTION" --timeout "$KVR_TIMEOUT" --restart-wait "$KVR_RESTART_WAIT")
+        for group in ${KVR_RESOURCE_GROUPS//,/ }; do args+=(--resource-group "$group"); done
+        for app in ${KVR_APPS//,/ }; do args+=(--app "$app"); done
+        case "$KVR_CHECK_ONLY" in
+          true) args+=(--check-only) ;;
+          false) ;;
+          *) echo "::error title=Key Vault references::check-only must be 'true' or 'false', got '$KVR_CHECK_ONLY'."; exit 2 ;;
+        esac
+        node "$KVR_SCRIPT" "${args[@]}"
