@@ -15,6 +15,7 @@
  *   HEALTH_URLS           endpoints: health URLs, one per line
  *   FRONTEND_URLS         endpoints: frontend page URLs, one per line (optional)
  *   ROLE_NAMES, LOG_ENVIRONMENT   endpoints: checked to be set together
+ *   GITHUB_REF            endpoints: a run that is not from a v* tag is told the logs are not read
  *   APP_INSIGHTS_APP_ID   logs: the application id of the ring's App Insights resource
  *   ROLE_NAMES            logs: the cloud_RoleName of each host the deploy changed, one per line
  *   DEPLOY_STARTED_AT     logs: ISO 8601 UTC start of the deploy; empty reads the start of this run
@@ -33,6 +34,7 @@ import { appendFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { escapeCommandData } from './lib/pipeline-alert.mjs';
 import {
+  escapeProperty,
   azureCliEnv,
   buildConfigurationQuery,
   checkFrontend,
@@ -72,7 +74,8 @@ async function endpoints() {
     finish(title, input.problems, input.enforce);
   }
   const results = await Promise.all([...input.health.map((u) => checkHealth(u)), ...input.frontends.map((u) => checkFrontend(u))]);
-  summary(endpointSummary(title, results, input.enforce));
+  if (input.logNote) console.log(`::notice title=${escapeProperty(title, escapeCommandData)}::${escapeCommandData(input.logNote)}`);
+  summary(endpointSummary(title, results, input.enforce, input.logNote));
   finish(
     title,
     results.filter((r) => !r.ok).map((r) => `${r.kind === 'health' ? 'Health endpoint' : 'Frontend'} ${r.url}: ${r.detail}.`),
@@ -96,6 +99,7 @@ async function logs() {
   const parsed = problems.length === 0 ? parseDeployStart(startText) : {};
   if (parsed.problem) problems.push(`deploy-started-at: ${parsed.problem}`);
   if (problems.length > 0) {
+    if (input.delayProblem) problems.push(input.delayProblem);
     summary(inputSummary(title, problems, input.enforce));
     finish(title, problems, input.enforce);
   }
@@ -123,10 +127,13 @@ async function logs() {
 
   const read = problem ? { problem } : readConfigurationRows(answer);
   const findings = read.findings ?? [];
-  summary(logSummary(title, { start: parsed.start, note: parsed.note, roleNames: input.roleNames, findings, problem: read.problem }, input.enforce));
+  summary(logSummary(title, { start: parsed.start, note: parsed.note, roleNames: input.roleNames, findings, problem: read.problem, delayProblem: input.delayProblem }, input.enforce));
   finish(
     title,
-    read.problem ? [`The logs of ${input.roleNames.join(', ')} could not be read: ${read.problem.replace(/\.$/, '')}.`] : findings.map(findingProblem),
+    [
+      ...(read.problem ? [`The logs of ${input.roleNames.join(', ')} could not be read: ${read.problem.replace(/\.$/, '')}.`] : findings.map(findingProblem)),
+      ...(input.delayProblem ? [`${input.delayProblem}.`] : []),
+    ],
     input.enforce,
   );
 }

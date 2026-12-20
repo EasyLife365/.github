@@ -91,12 +91,16 @@ export function parseDeployStart(text, now = new Date()) {
   if (Number.isNaN(start.getTime())) return { problem: `"${value}" is not a valid time` };
   if (start.getTime() > now.getTime() + 60_000) return { problem: `${value} is in the future` };
   if (now.getTime() - start.getTime() > MAX_LOOKBACK_MS) {
-    return { start: new Date(now.getTime() - MAX_LOOKBACK_MS), note: `The run started at ${value}, more than a day ago, so the last 24 hours are read.` };
+    return { start: new Date(now.getTime() - MAX_LOOKBACK_MS), note: `The deploy start ${value} is more than a day back, so the last 24 hours are read.` };
   }
   return { start, note: '' };
 }
 
-/** The endpoint inputs from the environment: { ring, enforce, health, frontends, problems }. */
+/**
+ * The endpoint inputs from the environment: { ring, enforce, health, frontends, problems, logNote }.
+ * logNote says why the logs job does not run: the reader environment accepts v* tags only, so the
+ * workflow runs the logs job only for a run from a v* tag (GITHUB_REF).
+ */
 export function readEndpointInputs(env) {
   const health = parseUrlList(env.HEALTH_URLS);
   const frontends = parseUrlList(env.FRONTEND_URLS);
@@ -106,10 +110,19 @@ export function readEndpointInputs(env) {
   if (String(env.ROLE_NAMES ?? '').trim() && !String(env.LOG_ENVIRONMENT ?? '').trim()) {
     problems.push('role-names is set but log-environment is empty, so the logs are not read');
   }
-  return { ring: ringName(env.RING), enforce: env.ENFORCE === 'true', health: health.urls, frontends: frontends.urls, problems };
+  const ref = String(env.GITHUB_REF ?? '');
+  const logNote =
+    String(env.ROLE_NAMES ?? '').trim() && String(env.LOG_ENVIRONMENT ?? '').trim() && !ref.startsWith('refs/tags/v')
+      ? `The logs are not read: this run is from ${ref || 'an unknown ref'}, and the reader environment accepts runs from v* tags only. Deploy from a release tag to have them read.`
+      : '';
+  return { ring: ringName(env.RING), enforce: env.ENFORCE === 'true', health: health.urls, frontends: frontends.urls, problems, logNote };
 }
 
-/** The log inputs from the environment: { ring, enforce, appId, roleNames, startText, problems }. */
+/**
+ * The log inputs from the environment: { ring, enforce, appId, roleNames, startText, problems,
+ * delayProblem }. A delay-minutes the wait step could not use does not stop the query (the wait fell
+ * back to 5 minutes): it is reported next to the result.
+ */
 export function readLogInputs(env) {
   const appId = String(env.APP_INSIGHTS_APP_ID ?? '').trim();
   const roles = parseRoleNames(env.ROLE_NAMES);
@@ -117,9 +130,15 @@ export function readLogInputs(env) {
   if (roles.names.length === 0) problems.push('role-names lists no host');
   const idProblem = appIdProblem(appId);
   if (idProblem) problems.push(`app-insights-app-id ${idProblem}`);
-  // Set by the wait step when delay-minutes is not usable: it waits the default and hands the problem on.
-  if (String(env.DELAY_INPUT_PROBLEM ?? '').trim()) problems.push(String(env.DELAY_INPUT_PROBLEM).trim());
-  return { ring: ringName(env.RING), enforce: env.ENFORCE === 'true', appId, roleNames: roles.names, startText: String(env.DEPLOY_STARTED_AT ?? '').trim(), problems };
+  return {
+    ring: ringName(env.RING),
+    enforce: env.ENFORCE === 'true',
+    appId,
+    roleNames: roles.names,
+    startText: String(env.DEPLOY_STARTED_AT ?? '').trim(),
+    problems,
+    delayProblem: String(env.DELAY_INPUT_PROBLEM ?? '').trim(),
+  };
 }
 
 /** What a sign-in that did not succeed means for the report, or '' when it succeeded. */
@@ -300,7 +319,8 @@ export function verdict(problemCount, enforce) {
 /** The lines a job prints for its problems (escaped workflow commands, then one closing line) and its exit code. */
 export function report(title, problems, enforce, escape) {
   const result = verdict(problems.length, enforce);
-  const lines = problems.map((p) => `::${result.level} title=${escape(title)}::${escape(p)}`);
+  const property = escapeProperty(title, escape);
+  const lines = problems.map((p) => `::${result.level} title=${property}::${escape(p)}`);
   if (result.passed) lines.push(`${title}: passed.`);
   else lines.push(`${title}: ${plural(problems.length, 'problem')}${enforce ? ', so the job fails.' : ', report-only, so the workflow does not fail.'}`);
   return { lines, exitCode: result.exitCode };
@@ -309,6 +329,14 @@ export function report(title, problems, enforce, escape) {
 /** Text in a Markdown table cell: no pipe and no line break can break the table. */
 export function cell(text) {
   return String(text ?? '').replace(/\|/g, '\\|').replace(/[\r\n]+/g, ' ');
+}
+
+/**
+ * A workflow command property (title=...) escaped like data, plus ':' and ',' as @actions/core does, so
+ * a value cannot end the property early.
+ */
+export function escapeProperty(value, escape) {
+  return escape(value).replace(/:/g, '%3A').replace(/,/g, '%2C');
 }
 
 const reportOnly = (enforce) => (enforce ? '' : ' **Report-only:** this run does not fail the workflow.');
@@ -320,7 +348,7 @@ export function inputSummary(title, problems, enforce) {
 }
 
 /** The job summary of the endpoint checks. */
-export function endpointSummary(title, results, enforce) {
+export function endpointSummary(title, results, enforce, logNote = '') {
   const failed = results.filter((r) => !r.ok).length;
   const lines = [
     `### ${cell(title)}`,
@@ -335,15 +363,18 @@ export function endpointSummary(title, results, enforce) {
     '|---|---|---|---|',
     ...results.map((r) => `| ${r.ok ? 'pass' : '**fail**'} | ${r.kind} | ${cell(r.url)} | ${cell(r.detail)} |`),
   ];
+  if (logNote) lines.push('', cell(logNote));
   if (failed > 0) {
-    lines.push('', `Next: open each failing URL. An error or a 5xx usually means the host did not start after the deploy; a 404 that the route or the deploy of that host is missing. ${nothingRolledBack}`);
+    lines.push('', `Next: open each failing URL. An error or a 5xx usually means the host did not start after the deploy; a 404 means the route or the deploy of that host is missing. ${nothingRolledBack}`);
   }
   return `${lines.join('\n')}\n`;
 }
 
 /** The job summary of the log check. */
-export function logSummary(title, { start, note = '', roleNames, findings, problem }, enforce) {
+export function logSummary(title, { start, note = '', roleNames, findings, problem, delayProblem = '' }, enforce) {
   const head = [`### ${cell(title)}`, ''];
+  // A delay-minutes the wait step could not use is reported next to the result; it did not stop the query.
+  if (delayProblem) head.push(`Input problem: ${cell(delayProblem)}.${reportOnly(enforce)}`, '');
   const scope = `Hosts: ${roleNames.map((n) => `\`${cell(n)}\``).join(', ')}. Since: ${start.toISOString()}.${note ? ` ${cell(note)}` : ''}`;
   if (problem) {
     return `${[

@@ -37,7 +37,8 @@ name: Post-deploy check
 # log-environment is a reader environment of its own, for example "Insiders Check": no required
 # reviewers (so the check waits for no approval), deployments limited to v* tags, and an AADAPPID
 # whose identity holds only Monitoring Reader on the App Insights resource of its ring, with a
-# federated credential for that environment only. Passing the deploy environment (Insiders,
+# federated credential for that environment only. The logs job runs only for a run from a v* tag;
+# for any other run the endpoints job says the logs were not read. Passing the deploy environment (Insiders,
 # Production) works too, but then the deploy identity, which can write to the ring, signs in here,
 # and the job waits for that environment's approval once more.
 #
@@ -130,7 +131,9 @@ jobs:
 
   logs:
     name: Logs
-    if: inputs.role-names != '' && inputs.log-environment != ''
+    # Only a run from a v* tag: the reader environment accepts nothing else, and its rejection would fail
+    # the run even report-only. The endpoint job says when the logs are not read and why.
+    if: inputs.role-names != '' && inputs.log-environment != '' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: ${{ inputs.log-environment }}
@@ -153,15 +156,15 @@ jobs:
             scripts/lib/pipeline-alert.mjs
           sparse-checkout-cone-mode: false
 
-      # A delay-minutes that is not usable is handed to the check step as an input problem, which then
-      # follows enforce like every other; the wait itself falls back to 5 minutes.
+      # A delay-minutes that is not usable falls back to 5 minutes; the check step still reads the logs
+      # and reports the input problem next to the result, following enforce like every other problem.
       - name: Wait for the logs to arrive
         env:
           DELAY_MINUTES: ${{ inputs.delay-minutes }}
         run: |
           delay="${DELAY_MINUTES}"
           if ! [[ "${delay}" =~ ^[0-9]+$ ]] || (( delay > 15 )); then
-            echo "DELAY_INPUT_PROBLEM=delay-minutes must be a whole number from 0 to 15, so 5 was used" >> "${GITHUB_ENV}"
+            echo "DELAY_INPUT_PROBLEM=delay-minutes must be a whole number from 0 to 15, so the check waited 5 minutes" >> "${GITHUB_ENV}"
             delay=5
           fi
           echo "Waiting ${delay} minutes before reading App Insights."

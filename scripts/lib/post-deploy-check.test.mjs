@@ -112,12 +112,12 @@ test('the deploy start must be a UTC time in the past; one more than a day back 
   assert.match(parseDeployStart("2026-12-20T07:30:00Z') | take 1", now).problem, /ISO 8601/);
   const weekend = parseDeployStart('2026-12-18T07:30:00Z', now);
   assert.equal(weekend.start.toISOString(), '2026-12-19T08:00:00.000Z');
-  assert.match(weekend.note, /more than a day ago, so the last 24 hours are read/);
+  assert.match(weekend.note, /^The deploy start 2026-12-18T07:30:00Z is more than a day back, so the last 24 hours are read.$/);
 });
 
 test('the endpoint inputs: report-only unless ENFORCE is true, and role-names needs log-environment', () => {
   const ok = readEndpointInputs({ RING: 'Insiders', HEALTH_URLS: 'https://a.example.com/health', FRONTEND_URLS: '' });
-  assert.deepEqual(ok, { ring: 'Insiders', enforce: false, health: ['https://a.example.com/health'], frontends: [], problems: [] });
+  assert.deepEqual(ok, { ring: 'Insiders', enforce: false, health: ['https://a.example.com/health'], frontends: [], problems: [], logNote: '' });
   assert.equal(readEndpointInputs({ ENFORCE: 'true', HEALTH_URLS: 'https://a.example.com/health' }).enforce, true);
   assert.equal(readEndpointInputs({ ENFORCE: 'yes', HEALTH_URLS: 'https://a.example.com/health' }).enforce, false);
   assert.deepEqual(readEndpointInputs({}).problems, ['health-urls lists no URL']);
@@ -125,12 +125,24 @@ test('the endpoint inputs: report-only unless ENFORCE is true, and role-names ne
   assert.deepEqual(readEndpointInputs({ HEALTH_URLS: 'https://a.example.com/health', ROLE_NAMES: 'eid-i-eng-api-ne', LOG_ENVIRONMENT: 'Insiders Check' }).problems, []);
 });
 
-test('the log inputs collect every problem, the delay problem of the wait step included', () => {
+test('a run that is not from a v* tag is told the logs are not read, and why', () => {
+  const logs = { HEALTH_URLS: 'https://a.example.com/health', ROLE_NAMES: 'eid-i-eng-api-ne', LOG_ENVIRONMENT: 'Insiders Check' };
+  assert.equal(readEndpointInputs({ ...logs, GITHUB_REF: 'refs/tags/v2.4.0' }).logNote, '');
+  const branch = readEndpointInputs({ ...logs, GITHUB_REF: 'refs/heads/main' });
+  assert.match(branch.logNote, /^The logs are not read: this run is from refs\/heads\/main, and the reader environment accepts runs from v\* tags only\./);
+  assert.deepEqual(branch.problems, []);
+  assert.equal(readEndpointInputs({ HEALTH_URLS: 'https://a.example.com/health', GITHUB_REF: 'refs/heads/main' }).logNote, '');
+  const text = endpointSummary('t', [{ kind: 'health', url: 'https://a.example.com/health', ok: true, detail: '200' }], false, branch.logNote);
+  assert.match(text, /The logs are not read: this run is from refs\/heads\/main/);
+});
+
+test('the log inputs collect every problem; the delay problem of the wait step is kept apart', () => {
   const ok = readLogInputs({ RING: 'Insiders', APP_INSIGHTS_APP_ID: appId, ROLE_NAMES: 'eid-i-eng-api-ne', DEPLOY_STARTED_AT: ' 2026-12-20T07:30:00Z ' });
-  assert.deepEqual(ok, { ring: 'Insiders', enforce: false, appId, roleNames: ['eid-i-eng-api-ne'], startText: '2026-12-20T07:30:00Z', problems: [] });
-  const bad = readLogInputs({ ENFORCE: 'true', APP_INSIGHTS_APP_ID: 'ai-i-we', DELAY_INPUT_PROBLEM: 'delay-minutes must be a whole number from 0 to 15, so 5 was used' });
+  assert.deepEqual(ok, { ring: 'Insiders', enforce: false, appId, roleNames: ['eid-i-eng-api-ne'], startText: '2026-12-20T07:30:00Z', problems: [], delayProblem: '' });
+  const bad = readLogInputs({ ENFORCE: 'true', APP_INSIGHTS_APP_ID: 'ai-i-we', DELAY_INPUT_PROBLEM: 'delay-minutes must be a whole number from 0 to 15, so the check waited 5 minutes' });
   assert.equal(bad.enforce, true);
-  assert.deepEqual(bad.problems, ['role-names lists no host', 'app-insights-app-id is not an application id (a GUID)', 'delay-minutes must be a whole number from 0 to 15, so 5 was used']);
+  assert.deepEqual(bad.problems, ['role-names lists no host', 'app-insights-app-id is not an application id (a GUID)']);
+  assert.equal(bad.delayProblem, 'delay-minutes must be a whole number from 0 to 15, so the check waited 5 minutes');
 });
 
 test('a sign-in that did not succeed is a problem to report', () => {
@@ -324,13 +336,15 @@ test('the job prints an escaped command per problem and exits as the verdict say
   const title = 'Post-deploy check (Insiders): endpoints';
   const quiet = report(title, ['Frontend https://a.example.com/: answered 404 (3 attempts).\n::error::x'], false, escapeCommandData);
   assert.equal(quiet.exitCode, 0);
-  assert.equal(quiet.lines[0], `::warning title=${title}::Frontend https://a.example.com/: answered 404 (3 attempts).%0A::error::x`);
+  assert.equal(quiet.lines[0], `::warning title=Post-deploy check (Insiders)%3A endpoints::Frontend https://a.example.com/: answered 404 (3 attempts).%0A::error::x`);
   assert.equal(quiet.lines[1], `${title}: 1 problem, report-only, so the workflow does not fail.`);
   const loud = report(title, ['a', 'b'], true, escapeCommandData);
   assert.equal(loud.exitCode, 1);
   assert.match(loud.lines[0], /^::error title=/);
   assert.equal(loud.lines[2], `${title}: 2 problems, so the job fails.`);
   assert.deepEqual(report(title, [], true, escapeCommandData), { lines: [`${title}: passed.`], exitCode: 0 });
+  const ring = report('Post-deploy check (a, b): endpoints', ['x'], false, escapeCommandData);
+  assert.equal(ring.lines[0], '::warning title=Post-deploy check (a%2C b)%3A endpoints::x');
 });
 
 test('a table cell cannot break the table', () => {
@@ -353,7 +367,7 @@ test('the endpoint summary lists every check, says when it is report-only and wh
   assert.match(text, /1 of 2 endpoints did not answer as expected\. \*\*Report-only:\*\*/);
   assert.match(text, /\| pass \| health \| https:\/\/a\.example\.com\/health \| 200 \|/);
   assert.match(text, /\| \*\*fail\*\* \| frontend \|/);
-  assert.match(text, /Next: open each failing URL\..*nothing is rolled back\./);
+  assert.match(text, /Next: open each failing URL\..*a 404 means the route or the deploy of that host is missing\..*nothing is rolled back\./);
   assert.doesNotMatch(endpointSummary('t', results, true), /Report-only/);
   assert.match(endpointSummary('t', [results[0]], false), /The endpoint answered as expected\./);
   assert.doesNotMatch(endpointSummary('t', [results[0]], false), /Next:/);
@@ -374,4 +388,7 @@ test('the log summary names each setting, or says nothing was logged, or that th
   assert.match(unread, /Next: check the federated credential/);
   const late = logSummary(title, { ...base, note: 'The run started at x, more than a day ago, so the last 24 hours are read.', findings: [] }, false);
   assert.match(late, /Since: 2026-12-20T07:30:00\.000Z\. The run started at x/);
+  const delayed = logSummary(title, { ...base, findings: [], delayProblem: 'delay-minutes must be a whole number from 0 to 15, so the check waited 5 minutes' }, false);
+  assert.match(delayed, /Input problem: delay-minutes must be a whole number from 0 to 15, so the check waited 5 minutes\. \*\*Report-only:\*\*/);
+  assert.match(delayed, /No host logged `ConfigurationInvalid`/);
 });
