@@ -36,7 +36,8 @@ EasyLife365/.github#219). `ci_dotnet.yml`, `ci_dotnet_azure.yml`, `spa_build.yml
 `dependabot_pin_indirect.yml` take no package token from the caller: the job that restores or installs
 requests `packages: read` and puts its own token in the environment of the restore and install steps,
 the .NET vulnerability listing, and the step of the licence jobs that reads `.licenceignore` through the
-API. Checkouts take it as their default input and never persist it.
+API. Checkouts, `actions/setup-node` and the publish action take it as their default token input;
+checkouts never persist it.
 
 - **No write scope next to unreviewed code.** Any code a job runs can read that job's token, and a job
   that restores runs code nobody reviewed (the packages, and with `checkout-ref` a Dependabot or
@@ -51,7 +52,8 @@ API. Checkouts take it as their default input and never persist it.
   jobs fail instead. The contributor, or a maintainer, pushes the branch to the repository and opens
   the pull request from there. The `pin` job of `dependabot_pin_indirect.yml` has no such step: it
   checks out and installs only a Dependabot branch of the same repository, and passes for anything else.
-- **No install script next to the token.** The yarn and npm steps that hold it install with
+- **No install step that holds the token runs scripts.** Scripts that run later in the same job can
+  still read the token, which is read-only. The yarn and npm steps that hold it install with
   `--ignore-scripts` and refuse git dependencies, whose `prepare` script yarn v1 and npm run even then (a
   `yarn.lock` that resolves anything from git fails the step; npm gets `--allow-git=none`, which npm 11.10
   or later honours and an older npm only warns about). In `spa_build.yml` a second pass without the token
@@ -169,7 +171,7 @@ restore, a `yarn-path` setting). An author with write access can therefore influ
 report-only mode and when enforcing alike. The check protects against honest mistakes, an AI assistant
 pulling in an incompatible dependency, and licence changes upstream; it is not a control against a hostile
 author. What a pull request cannot do: edit the exclusion list (it is read from the default branch), reach
-the package token from the tool and report steps (it is given to restore and install only), or change the
+a token that writes (the licence jobs hold only `contents: read` and `packages: read`), or change the
 policy, reporter and lister lockfile, which come from this repository at the workflow's own commit. The
 lister runs under Node 24 from a copy outside the scanned workspace.
 
