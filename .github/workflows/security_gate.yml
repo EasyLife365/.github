@@ -24,8 +24,10 @@ name: Security gate
 #       uses: EasyLife365/.github/.github/workflows/security_gate.yml@main
 #       with:
 #         dotnet-solution: EL.Core.sln
-#       secrets:
-#         package-token: ${{ secrets.PACKAGE_TOKEN }}
+#
+# No secret: the jobs that restore or install read the organization's internal packages with their
+# own token. A caller job with a permissions block grants contents: read AND packages: read (see the
+# comment above permissions).
 #
 # A repository with a package-lock.json instead of a yarn.lock sets node-package-manager. A frontend in
 # a subfolder sets node-working-directory to the folder that holds the lockfile:
@@ -114,23 +116,22 @@ on:
         default: ''
     secrets:
       package-token:
-        description: 'Token that reads the private EL.* NuGet and @easylife365 npm packages. Only the restore and install steps (the licence jobs'' installs included) and the .NET vulnerability listing see it. The npm and yarn installs run no scripts and refuse git dependencies (npm on 11.10 or later); dotnet restore evaluates the repository''s own MSBuild files. Today the caller''s PACKAGE_TOKEN or PACKAGE_TOKEN_READONLY. secrets.GITHUB_TOKEN works only once this file requests packages: read (step 2 of EasyLife365/Operations#594, see the comment above permissions); until then it restores nothing. A caller passing secrets.GITHUB_TOKEN then grants packages: read and contents: read, or has no permissions block at all.'
+        description: 'Deprecated and unused: the restore and install steps read the packages with their job''s own token (see the comment above permissions). Still declared so a caller that passes it keeps starting; it goes in a later change (EasyLife365/.github#219). Do not pass it in a new caller.'
         required: false
       package-token-readonly:
-        description: 'A read-only token, used instead of package-token whenever checkout-ref is set -- that path scans real, unreviewed Dependabot/Renovate content, which should never be able to reach a credential that can also publish. Optional: falls back to package-token if not provided, so an existing caller with no readonly token configured keeps working exactly as before, just without this extra separation until it adds one. The licence jobs use it whenever it is provided, with or without checkout-ref, since they only read packages. Once callers pass secrets.GITHUB_TOKEN (read-only in this workflow), the separation is the same token.'
+        description: 'Deprecated and unused, like package-token.'
         required: false
 
-# PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#217). Products move from long-lived
-# package PATs to the calling job's own GITHUB_TOKEN with packages: read, in three steps:
-#   1. Every caller job adds packages: read to its permissions block (a caller with no block needs
-#      no change) and keeps passing its PAT here.
-#   2. Then this file requests packages: read below.
-#   3. Then each caller passes secrets.GITHUB_TOKEN as package-token instead of the PAT.
-# The order is forced. A probe (2026-12-22, runs 50974895453 and 50975142473 of this repository)
-# showed that a caller passing secrets.GITHUB_TOKEN does NOT give this workflow packages: read: the
-# called file's own permissions block caps the token, so the restore fails until step 2. And step 2
-# cannot come first: a caller job with a partial permissions block that lacks packages: read would
-# make GitHub refuse the whole run at startup.
+# PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#219). The private EL.* and
+# @easylife365 packages are internal, so the four jobs that restore or install read them with their
+# own token, and only those jobs request packages: read. Secret scan keeps contents: read: it runs a
+# third-party action at a moving ref and reads no package. Every job holds read scopes only, so no
+# token here can write, also on the path that scans an unreviewed Dependabot/Renovate bump
+# (checkout-ref). A job holding packages: read refuses a pull request from a fork before the
+# checkout (its first step): any code the job runs can read the job's token.
+#
+# A CALLER GRANTS contents: read AND packages: read, or has no permissions block at all: anything a
+# PARTIAL caller block leaves out becomes "none", and GitHub then refuses the whole run at startup.
 permissions:
   contents: read
 
@@ -265,7 +266,21 @@ jobs:
     # nowhere else (it was job-wide before #217).
     env:
       GITHUB_PACKAGE_USER_NAME: github-actions
+    permissions:
+      contents: read
+      packages: read
     steps:
+      # The job's token reads the organization's internal packages, and any code the job runs can read
+      # the token. So the code of a pull request from a fork never runs here: the job fails before the
+      # checkout, on every pull request event (pull_request_target included, whatever the caller checks
+      # out). A deleted fork leaves head.repo empty, which is refused too.
+      - name: Refuse a pull request from a fork
+        if: ${{ startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name != github.repository }}
+        shell: bash
+        run: |
+          echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository and open the pull request from there."
+          exit 1
+
       # checkout-ref makes this job check out a pull request's own code in a pull_request_target
       # run, which holds secrets, so it is accepted only for a bot's own pull request. github.actor
       # alone does not prove that: it is whoever caused the event, which an outsider can arrange to be
@@ -332,14 +347,14 @@ jobs:
 
       - name: Restore
         env:
-          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
+          GITHUB_PACKAGE_TOKEN: ${{ github.token }}
         run: dotnet restore "${{ inputs.dotnet-solution }}"
 
       # dotnet list package asks every source in the repository's nuget.config, the private feed
       # included, so it needs the token as well; it builds and runs nothing.
       - name: List vulnerable packages
         env:
-          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
+          GITHUB_PACKAGE_TOKEN: ${{ github.token }}
         run: |
           dotnet list "${{ inputs.dotnet-solution }}" package --vulnerable --include-transitive | tee vulnerable.txt
           if grep -qE '\b(Critical|High)\b' vulnerable.txt; then
@@ -354,12 +369,25 @@ jobs:
     # A non-secret placeholder for every step: yarn v1 expands ${GITHUB_PACKAGE_TOKEN} from the
     # repository's .npmrc on every command and fails when it is unset. Only the install steps get the
     # token; they run with --ignore-scripts and refuse git dependencies (whose prepare script yarn and
-    # npm would run anyway), so no lockfile entry runs a hook against it. The readonly split is still
-    # applied for defence in depth and consistency with the other jobs here.
+    # npm would run anyway), so no lockfile entry runs a hook against it.
     # The audits ask the public advisory service and need no token.
     env:
       GITHUB_PACKAGE_TOKEN: no-package-token-in-this-step
+    permissions:
+      contents: read
+      packages: read
     steps:
+      # The job's token reads the organization's internal packages, and any code the job runs can read
+      # the token. So the code of a pull request from a fork never runs here: the job fails before the
+      # checkout, on every pull request event (pull_request_target included, whatever the caller checks
+      # out). A deleted fork leaves head.repo empty, which is refused too.
+      - name: Refuse a pull request from a fork
+        if: ${{ startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name != github.repository }}
+        shell: bash
+        run: |
+          echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository and open the pull request from there."
+          exit 1
+
       # checkout-ref makes this job check out a pull request's own code in a pull_request_target
       # run, which holds secrets, so it is accepted only for a bot's own pull request. github.actor
       # alone does not prove that: it is whoever caused the event, which an outsider can arrange to be
@@ -425,7 +453,7 @@ jobs:
         if: inputs.node-package-manager == 'yarn'
         working-directory: ${{ inputs.node-working-directory }}
         env:
-          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
+          GITHUB_PACKAGE_TOKEN: ${{ github.token }}
           YARN_IGNORE_PATH: '1'
         # yarn v1 ignores --ignore-scripts for a git dependency (a nested install with scripts packs one
         # that has a prepare script), so a yarn.lock that resolves anything from git is refused first.
@@ -457,7 +485,7 @@ jobs:
         if: inputs.node-package-manager == 'npm'
         working-directory: ${{ inputs.node-working-directory }}
         env:
-          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
+          GITHUB_PACKAGE_TOKEN: ${{ github.token }}
         run: npm ci --ignore-scripts --allow-git=none --no-audit --no-fund
 
       # The same rule as the yarn audit: High or Critical in production dependencies fail, dev-only
@@ -481,9 +509,9 @@ jobs:
   # so its own dependencies cannot drift or run an install script (its overrides: readme.md, Tools).
   # Dependabot tracks that directory; nuget-license has no manifest to track, so bump it here by hand.
   #
-  # The package token is given to the restore and install steps only, and it is the read-only one
-  # whenever it exists: these jobs only read packages, and the steps that run the tools and the
-  # reporter (which run code from the scanned dependency graph's metadata) never see it.
+  # The job's token (contents: read, packages: read) is given to the restore and install steps only:
+  # the steps that run the tools and the reporter (which run code from the scanned dependency
+  # graph's metadata) never get it in their environment.
   #
   # Exclusions are read from .licenceignore on the DEFAULT BRANCH through the API, never from the
   # checkout being scanned, for the same reason as .trufflehogignore above: a pull request could
@@ -498,7 +526,21 @@ jobs:
     if: inputs.licence-check && inputs.dotnet-solution != '' && github.event.pull_request.draft != true && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || inputs.licence-enforce || inputs.licence-pull-request)
     runs-on: ubuntu-latest
     continue-on-error: ${{ !inputs.licence-enforce }}
+    permissions:
+      contents: read
+      packages: read
     steps:
+      # The job's token reads the organization's internal packages, and any code the job runs can read
+      # the token. So the code of a pull request from a fork never runs here: the job fails before the
+      # checkout, on every pull request event (pull_request_target included, whatever the caller checks
+      # out). A deleted fork leaves head.repo empty, which is refused too.
+      - name: Refuse a pull request from a fork
+        if: ${{ startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name != github.repository }}
+        shell: bash
+        run: |
+          echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository and open the pull request from there."
+          exit 1
+
       # checkout-ref makes this job check out a pull request's own code in a pull_request_target
       # run, which holds secrets, so it is accepted only for a bot's own pull request. github.actor
       # alone does not prove that: it is whoever caused the event, which an outsider can arrange to be
@@ -602,7 +644,7 @@ jobs:
       - name: Restore
         env:
           GITHUB_PACKAGE_USER_NAME: github-actions
-          GITHUB_PACKAGE_TOKEN: ${{ secrets.package-token-readonly || secrets.package-token }}
+          GITHUB_PACKAGE_TOKEN: ${{ github.token }}
           SOLUTION: ${{ inputs.dotnet-solution }}
         run: dotnet restore "${SOLUTION}"
 
@@ -641,7 +683,21 @@ jobs:
     if: inputs.licence-check && inputs.node && github.event.pull_request.draft != true && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || inputs.licence-enforce || inputs.licence-pull-request)
     runs-on: ubuntu-latest
     continue-on-error: ${{ !inputs.licence-enforce }}
+    permissions:
+      contents: read
+      packages: read
     steps:
+      # The job's token reads the organization's internal packages, and any code the job runs can read
+      # the token. So the code of a pull request from a fork never runs here: the job fails before the
+      # checkout, on every pull request event (pull_request_target included, whatever the caller checks
+      # out). A deleted fork leaves head.repo empty, which is refused too.
+      - name: Refuse a pull request from a fork
+        if: ${{ startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name != github.repository }}
+        shell: bash
+        run: |
+          echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository and open the pull request from there."
+          exit 1
+
       # checkout-ref makes this job check out a pull request's own code in a pull_request_target
       # run, which holds secrets, so it is accepted only for a bot's own pull request. github.actor
       # alone does not prove that: it is whoever caused the event, which an outsider can arrange to be
@@ -738,7 +794,7 @@ jobs:
         if: inputs.node-package-manager == 'yarn'
         working-directory: ${{ inputs.node-working-directory }}
         env:
-          GITHUB_PACKAGE_TOKEN: ${{ secrets.package-token-readonly || secrets.package-token }}
+          GITHUB_PACKAGE_TOKEN: ${{ github.token }}
           YARN_IGNORE_PATH: '1'
         # yarn v1 ignores --ignore-scripts for a git dependency (a nested install with scripts packs one
         # that has a prepare script), so a yarn.lock that resolves anything from git is refused first.
@@ -753,7 +809,7 @@ jobs:
         if: inputs.node-package-manager == 'npm'
         working-directory: ${{ inputs.node-working-directory }}
         env:
-          GITHUB_PACKAGE_TOKEN: ${{ secrets.package-token-readonly || secrets.package-token }}
+          GITHUB_PACKAGE_TOKEN: ${{ github.token }}
         run: npm ci --ignore-scripts --allow-git=none --no-audit --no-fund
 
       # The lister's dependencies come from its own lockfile (npm ci), with no install scripts and no

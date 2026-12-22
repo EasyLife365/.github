@@ -127,35 +127,30 @@ on:
 
     secrets:
       PACKAGE-TOKEN:
-        description: 'Token that reads the private EL.* NuGet packages. Only the restore step sees it, and dotnet restore evaluates the repository''s own MSBuild files; build, tests, Azurite and the checkout of this repository do not. Today the caller''s PACKAGE_TOKEN or PACKAGE_TOKEN_READONLY. secrets.GITHUB_TOKEN works only once this file requests packages: read (step 2 of EasyLife365/Operations#594, see the comment above permissions); until then it restores nothing. A caller passing secrets.GITHUB_TOKEN then grants packages: read next to checks: write, contents: read and pull-requests: write, or has no permissions block at all.'
-        required: true
+        description: 'Deprecated and unused: the restore reads the packages with the token of run-tests (see the comment above permissions). Still declared so a caller that passes it keeps starting; it goes in a later change (EasyLife365/.github#219). Do not pass it in a new caller.'
+        required: false
       PACKAGE-TOKEN-READONLY:
-        description: 'A packages:read-only token, used instead of PACKAGE-TOKEN whenever checkout-ref is set -- that path restores real, unreviewed Dependabot/Renovate content, which should never be able to reach a credential that can also publish. Optional: falls back to PACKAGE-TOKEN if not provided, so an existing caller with no readonly token configured keeps working exactly as before, just without this extra separation until it adds one. Open for the step-3 PR of EasyLife365/Operations#594, not decided here: what this secret takes once PACKAGE-TOKEN is secrets.GITHUB_TOKEN, since this job''s GITHUB_TOKEN also carries checks: write and pull-requests: write.'
+        description: 'Deprecated and unused, like PACKAGE-TOKEN.'
         required: false
 
-# PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#217). Products move from long-lived
-# package PATs to the calling job's own GITHUB_TOKEN with packages: read, in three steps:
-#   1. Every caller job adds packages: read to its permissions block (a caller with no block needs
-#      no change) and keeps passing its PAT here.
-#   2. Then this file requests packages: read below.
-#   3. Then each caller passes secrets.GITHUB_TOKEN as PACKAGE-TOKEN instead of the PAT.
-# The order is forced. A probe (2026-12-22, runs 50974895453 and 50975142473 of this repository)
-# showed that a caller passing secrets.GITHUB_TOKEN does NOT give this workflow packages: read: the
-# called file's own permissions block caps the token, so the restore fails until step 2. And step 2
-# cannot come first: a caller job with a partial permissions block that lacks packages: read would
-# make GitHub refuse the whole run at startup (see below).
+# PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#219). The private EL.* packages are
+# internal, so every workflow of a repository in the enterprise can read them with its own
+# GITHUB_TOKEN and packages: read. run-tests restores with its own token; no package token comes
+# from the caller.
 #
-# EVERY CALLER MUST GRANT ALL THREE OF THESE, or none at all. A fourth, packages: read, is step 1
-# above and harmless now.
+# Two jobs, because any code a job runs can read that job's token (a step can read the runner's
+# memory with sudo), and run-tests runs code nobody reviewed: the head of a Dependabot/Renovate pull
+# request (checkout-ref) and every package it restores.
+#   run-tests             contents: read, packages: read. Checks out, restores, builds and tests.
+#   publish-test-results  checks: write, contents: read, pull-requests: write. Downloads this
+#                         call's TRX files and publishes them; it never checks out or runs code.
+# A pull request from a fork is refused in run-tests before the checkout (see the first step).
 #
-# A reusable workflow's permissions block is a REQUEST, not a ceiling. The caller's own block caps
-# it, and anything the caller does not list becomes "none" -- at which point GitHub refuses the run
-# at startup, before a single job begins.
-#
-# A caller with no permissions block at all is fine: it inherits the repository default and this
-# block is satisfied. The trap is a caller with a PARTIAL block, which is strictly worse than none.
-#
-# checks and pull-requests: the publish-unit-test-result-action step.
+# A CALLER GRANTS checks: write, contents: read, packages: read AND pull-requests: write, or has no
+# permissions block at all. A reusable workflow's permissions are a REQUEST, capped by the caller's
+# job: anything a PARTIAL caller block leaves out becomes "none", and GitHub then refuses the whole
+# run at startup, before a single job begins. A caller with no block inherits the repository
+# default, which is enough.
 #
 # No id-token here, deliberately, and never add it back: this file accepts a caller-supplied
 # checkout-ref so Dependabot/Renovate PRs can restore and test for real (see the bot guard
@@ -164,10 +159,7 @@ on:
 # fixtures (azure-login) calls ci_dotnet_azure.yml instead, on its own trusted (non-checkout-ref)
 # path -- see that file's header comment for why the two are separate rather than one workflow
 # with both capabilities.
-permissions:
-  checks: write
-  contents: read
-  pull-requests: write
+permissions: {}
 
 jobs:
   run-tests:
@@ -177,8 +169,25 @@ jobs:
     # azure-functions-core-tools-4 for it (apt: "Unable to locate package"), which breaks the
     # Core Tools install below. Move back to ubuntu-latest once Microsoft publishes it for 26.04.
     runs-on: ubuntu-24.04
+    # Read only. Never add a write scope here: see the comment above the workflow's permissions.
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      results-artifact: ${{ steps.results-name.outputs.name }}
 
     steps:
+      # The job's token reads the organization's internal packages, and any code the job runs can read
+      # the token. So the code of a pull request from a fork never runs here: the job fails before the
+      # checkout, on every pull request event (pull_request_target included, whatever the caller checks
+      # out). A deleted fork leaves head.repo empty, which is refused too.
+      - name: Refuse a pull request from a fork
+        if: ${{ startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name != github.repository }}
+        shell: bash
+        run: |
+          echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository and open the pull request from there."
+          exit 1
+
       # checkout-ref makes this job check out a pull request's own code in a pull_request_target
       # run, which holds secrets, so it is accepted only for a bot's own pull request. github.actor
       # alone does not prove that: it is whoever caused the event, which an outsider can arrange to be
@@ -220,16 +229,22 @@ jobs:
           fi
           echo "checkout-ref accepted: the head commit of a pull request opened by $PR_AUTHOR in $REPOSITORY."
 
+      # github.job is this file's job id in every call, so two calls in one run gave their test
+      # results the same artifact name (EasyLife365-Identity had two test-results-run-tests-1).
+      # publish-test-results downloads by name, so the name gets a random part.
+      - name: Name the test results
+        id: results-name
+        shell: bash
+        run: echo "name=test-results-${GITHUB_JOB}-${GITHUB_RUN_ATTEMPT}-$(openssl rand -hex 4)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.checkout-ref || github.sha }}
           fetch-depth: 0
           fetch-tags: true
-          # false because this job's GITHUB_TOKEN carries checks:write and pull-requests:write
-          # (see the permissions block above) and this workflow now sometimes runs against
-          # pull_request_target content (checkout-ref set by the caller) -- a persisted
-          # credential would sit on disk for the rest of the job, readable by any code that
-          # runs afterward, including a package's own build-time targets.
+          # false because this job sometimes runs pull_request_target content (checkout-ref set by
+          # the caller): a persisted credential would sit on disk for the rest of the job, readable
+          # by any code that runs afterward, including a package's own build-time targets.
           persist-credentials: false
 
       - uses: EasyLife365/get-version-action@v1.2.2
@@ -271,12 +286,13 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-nuget-
 
-      # The only step that sees the package token. Build and Test run package code (MSBuild targets,
-      # test adapters) and get none; they restore nothing (--no-restore).
+      # The only step given the token, this job's own (contents: read, packages: read). Build and
+      # Test run package code (MSBuild targets, test adapters) and get none in their environment;
+      # they restore nothing (--no-restore).
       - name: Install dependencies
         env:
           PROJECT_NAME: ${{ inputs.project-name }}
-          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.PACKAGE-TOKEN-READONLY) || secrets.PACKAGE-TOKEN }}
+          GITHUB_PACKAGE_TOKEN: ${{ github.token }}
         run: |
           if [ -z "$PROJECT_NAME" ]; then
             echo "Restoring all projects..."
@@ -534,23 +550,10 @@ jobs:
         if: ${{ always() && inputs.run-tests }}
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: test-results-${{ github.job }}-${{ github.run_attempt }}
+          name: ${{ steps.results-name.outputs.name }}
           path: TestResults/*.trx
           retention-days: 14
           if-no-files-found: ignore
-
-      # Deliberately not gated on use-test-logger. That input turns off *logger arguments* for MTP
-      # runners that reject them; those runners still write TRX, and gating the publish on it left
-      # repositories that set it false -- Mail's live suite among them -- with no check run at all.
-      # if-no-files-found on the action's own `files` glob handles the case where none were written.
-      - name: Publish test results
-        uses: EnricoMi/publish-unit-test-result-action@v2
-        if: ${{ always() && inputs.run-tests }}
-        continue-on-error: true
-        with:
-          files: |
-            TestResults/*.trx
-          action_fail: false
 
       - name: Upload artifacts
         if: ${{ inputs.upload-artifacts }}
@@ -560,3 +563,42 @@ jobs:
           path: ${{ inputs.artifacts-path }}
           retention-days: ${{ inputs.artifact-retention-days }}
           include-hidden-files: true
+
+  # Publishes the TRX files of run-tests as a check and a pull request comment. It holds the write
+  # scopes run-tests must not hold, so it never checks out the repository and runs no code of it: it
+  # downloads this call's artifact and the action parses the TRX files, nothing else. Runs after a
+  # failed test run too (especially then), and the run still fails through run-tests.
+  publish-test-results:
+    # A literal: a skipped job posts its name unevaluated (#210).
+    name: publish-test-results
+    needs: run-tests
+    if: ${{ !cancelled() && inputs.run-tests && needs.run-tests.outputs.results-artifact != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      checks: write
+      contents: read
+      pull-requests: write
+
+    steps:
+      # Fails when run-tests wrote no TRX (if-no-files-found: ignore uploads nothing); then there is
+      # nothing to publish.
+      - name: Download the test results
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.run-tests.outputs.results-artifact }}
+          path: TestResults
+
+      # Deliberately not gated on use-test-logger. That input turns off *logger arguments* for MTP
+      # runners that reject them; those runners still write TRX, and gating the publish on it left
+      # repositories that set it false -- Mail's live suite among them -- with no check run at all.
+      - name: Publish test results
+        if: ${{ steps.download.outcome == 'success' }}
+        uses: EnricoMi/publish-unit-test-result-action@v2
+        continue-on-error: true
+        with:
+          files: |
+            TestResults/*.trx
+          action_fail: false

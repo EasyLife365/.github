@@ -66,28 +66,26 @@ on:
        default: 25
    secrets:
      package-token:
-       description: 'Token that reads the private @easylife365 npm packages. Only the install step that downloads from the feed sees it, with --ignore-scripts and no git dependencies (yarn and npm would run their prepare script anyway; npm refuses them on 11.10 or later); no install script, version script or build sees it. Today the caller''s PACKAGE_TOKEN or PACKAGE_TOKEN_READONLY. secrets.GITHUB_TOKEN works only once this file requests packages: read (step 2 of EasyLife365/Operations#594, see the comment above permissions); until then it restores nothing. A caller passing secrets.GITHUB_TOKEN then grants packages: read and contents: read, or has no permissions block at all.'
-       required: true
+       description: 'Deprecated and unused: the install reads the packages with the token of the build job (see the comment above permissions). Still declared so a caller that passes it keeps starting; it goes in a later change (EasyLife365/.github#219). Do not pass it in a new caller.'
+       required: false
      package-token-readonly:
-       description: 'A read:packages-only token, used instead of package-token whenever checkout-ref is set -- that path installs real, unreviewed Dependabot/Renovate content. The install step that holds it runs no scripts, but a credential that can also publish should still never be in a job that builds that content. Optional: falls back to package-token if not provided, so an existing caller with no readonly token configured keeps working exactly as before, just without this extra separation until it adds one. Once callers pass secrets.GITHUB_TOKEN (read-only in this job: contents and packages read), the separation is the same token.'
+       description: 'Deprecated and unused, like package-token.'
        required: false
 
 env:
   CI: false
 
-# PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#217). Products move from long-lived
-# package PATs to the calling job's own GITHUB_TOKEN with packages: read, in three steps:
-#   1. Every caller job adds packages: read to its permissions block (a caller with no block needs
-#      no change) and keeps passing its PAT here.
-#   2. Then this file requests packages: read below.
-#   3. Then each caller passes secrets.GITHUB_TOKEN as package-token instead of the PAT.
-# The order is forced. A probe (2026-12-22, runs 50974895453 and 50975142473 of this repository)
-# showed that a caller passing secrets.GITHUB_TOKEN does NOT give this workflow packages: read: the
-# called file's own permissions block caps the token, so the restore fails until step 2. And step 2
-# cannot come first: a caller job with a partial permissions block that lacks packages: read would
-# make GitHub refuse the whole run at startup.
+# PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#219). The private @easylife365
+# packages are internal, so the build job installs them with its own token and packages: read; no
+# package token comes from the caller. The job holds read scopes only, so the token the install
+# steps get can write nothing, also on the path that builds an unreviewed Dependabot/Renovate bump
+# (checkout-ref). A pull request from a fork is refused before the checkout (first step).
+#
+# A CALLER GRANTS contents: read AND packages: read, or has no permissions block at all: anything a
+# PARTIAL caller block leaves out becomes "none", and GitHub then refuses the whole run at startup.
 permissions:
    contents: read
+   packages: read
    # id-token: write removed -- nothing in this job uses OIDC (no azure/login or equivalent step
    # anywhere in this file). It was dead scope, and now that this job can run against checkout-ref
    # (untrusted Dependabot/Renovate content), granting it unconditionally would have exposed an
@@ -105,13 +103,24 @@ jobs:
    # repository's .npmrc, and npm/yarn expand ${NODE_AUTH_TOKEN} from the .npmrc setup-node writes,
    # on EVERY command, and fail when the variable is unset. setup-node also exports NODE_AUTH_TOKEN to
    # every later step when it is set on its own step, so it must never see the real token. Only the
-   # "Download dependencies" steps below override both with the package token; any other step that
+   # "Download dependencies" steps below override both with the job's token; any other step that
    # reaches the private feed gets a 401 instead of a credential.
    env:
      GITHUB_PACKAGE_TOKEN: no-package-token-in-this-step
      NODE_AUTH_TOKEN: no-package-token-in-this-step
 
    steps:
+     # The job's token reads the organization's internal packages, and any code the job runs can read
+     # the token. So the code of a pull request from a fork never runs here: the job fails before the
+     # checkout, on every pull request event (pull_request_target included, whatever the caller checks
+     # out). A deleted fork leaves head.repo empty, which is refused too.
+     - name: Refuse a pull request from a fork
+       if: ${{ startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name != github.repository }}
+       shell: bash
+       run: |
+         echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository and open the pull request from there."
+         exit 1
+
      # checkout-ref makes this job check out a pull request's own code in a pull_request_target
      # run, which holds secrets, so it is accepted only for a bot's own pull request. github.actor
      # alone does not prove that: it is whoever caused the event, which an outsider can arrange to be
@@ -195,8 +204,8 @@ jobs:
          fi
          yarn install --frozen-lockfile --ignore-scripts
        env:
-         GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
-         NODE_AUTH_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
+         GITHUB_PACKAGE_TOKEN: ${{ github.token }}
+         NODE_AUTH_TOKEN: ${{ github.token }}
          YARN_IGNORE_PATH: '1'
 
      - name: Run the install scripts (yarn, no package token)
@@ -219,8 +228,8 @@ jobs:
          working-directory: ${{ inputs.app-location }}
          install-command: npm ci --ignore-scripts --allow-git=none
        env:
-         GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
-         NODE_AUTH_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
+         GITHUB_PACKAGE_TOKEN: ${{ github.token }}
+         NODE_AUTH_TOKEN: ${{ github.token }}
 
      - name: Run the install scripts (npm, no package token)
        if: ${{ !inputs.yarn }}

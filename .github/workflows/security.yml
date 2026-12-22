@@ -18,5 +18,3 @@ jobs:
     uses: EasyLife365/.github/.github/workflows/security_gate.yml@main
     with:
       full-history: ${{ inputs.full-history || false }}
-    secrets:
-      package-token: ${{ secrets.PACKAGE_TOKEN }}
