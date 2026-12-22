@@ -32,22 +32,26 @@ Every repository calls these rather than copying the steps, so a fix lands once.
 
 `ci_dotnet.yml`, `ci_dotnet_azure.yml`, `spa_build.yml`, `security_gate.yml` and
 `dependabot_pin_indirect.yml` give the package token only to the steps that download from the private
-feed, and those steps run no install script: yarn and npm install with `--ignore-scripts`, and in
-`spa_build.yml` a second pass without the token (`yarn install --offline` after removing
-`node_modules/.yarn-integrity`, or `npm rebuild`) runs the scripts. Every other step gets a non-secret
-placeholder in `GITHUB_PACKAGE_TOKEN` and `NODE_AUTH_TOKEN`, so yarn can still read the `.npmrc`.
-`release_nuget_packages.yml` publishes and keeps its PAT.
+feed. The yarn and npm steps run no install script: they install with `--ignore-scripts` and refuse
+git dependencies, whose `prepare` script yarn v1 and npm run even then (a `yarn.lock` that resolves
+anything from git fails the step; npm gets `--allow-git=none`). In `spa_build.yml` a second pass without
+the token (`yarn install --offline` after removing `node_modules/.yarn-integrity`, or `npm rebuild`)
+runs the scripts. `dotnet restore` evaluates the repository's own MSBuild files, which can run code, so
+on the `checkout-ref` path it gets the read-only token. In `spa_build.yml` and the npm job of
+`security_gate.yml`, every other step gets a non-secret placeholder in `GITHUB_PACKAGE_TOKEN` (and
+`NODE_AUTH_TOKEN` in `spa_build.yml`), so yarn can still read the `.npmrc`. `release_nuget_packages.yml`
+publishes and keeps its PAT.
 
 Moving callers from package PATs to their own `GITHUB_TOKEN` (EasyLife365/Operations#594) goes in three
 steps, in this order:
 
 1. Every caller job that calls one of the five workflows adds `packages: read` to its permissions block,
    next to every scope the workflow requests, and keeps passing its PAT. A caller with no permissions
-   block keeps none.
+   block needs no change.
 2. The five workflows request `packages: read` themselves.
-3. Each caller passes `secrets.GITHUB_TOKEN` instead of the PAT. In `ci_dotnet.yml`,
-   `PACKAGE-TOKEN-READONLY` stays a packages-read-only token, because that job's `GITHUB_TOKEN` can also
-   write checks and pull request comments.
+3. Each caller passes `secrets.GITHUB_TOKEN` instead of the PAT. Open for that PR, not decided yet: what
+   `PACKAGE-TOKEN-READONLY` of `ci_dotnet.yml` takes then, since that job's `GITHUB_TOKEN` can also write
+   checks and pull request comments.
 
 Passing `secrets.GITHUB_TOKEN` before step 2 restores nothing: the called workflow's own permissions block
 caps the token, whatever the caller grants (verified on 2026-12-22). Step 2 cannot come first either: a

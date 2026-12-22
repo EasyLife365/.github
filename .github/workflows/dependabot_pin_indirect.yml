@@ -90,8 +90,8 @@ on:
 
 # PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#217). Products move from long-lived
 # package PATs to the calling job's own GITHUB_TOKEN with packages: read, in three steps:
-#   1. Every caller job adds packages: read to its permissions block (a caller with no block keeps
-#      none) and keeps passing its PAT here.
+#   1. Every caller job adds packages: read to its permissions block (a caller with no block needs
+#      no change) and keeps passing its PAT here.
 #   2. Then this file requests packages: read below (the pin job only; finish never needs it).
 #   3. Then each caller passes secrets.GITHUB_TOKEN as GITHUB_PACKAGE_TOKEN instead of the PAT.
 # The order is forced. A probe (2026-12-22, runs 50974895453 and 50975142473 of this repository)
@@ -288,6 +288,13 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          # yarn v1 ignores --ignore-scripts for a git dependency (a nested install with scripts packs
+          # one that has a prepare script), so a yarn.lock that resolves anything from git is refused
+          # before the install runs with the token.
+          if [ -f yarn.lock ] && grep -nE '^[[:space:]]+resolved "([a-z+]*git[a-z+]*:|ssh:|github:|gitlab:|bitbucket:|https://codeload\.github\.com/|[^"]*\.git(#|"))' yarn.lock; then
+            echo "::error file=yarn.lock::yarn.lock resolves the dependencies above from git, whose prepare script yarn v1 runs even with --ignore-scripts. Install them from a registry instead."
+            exit 1
+          fi
           node --input-type=module <<'EOF'
           import { readFileSync, writeFileSync } from 'node:fs';
           const { field, pins } = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/pins.json`, 'utf8'));

@@ -168,8 +168,8 @@ on:
 
 # PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#217). Products move from long-lived
 # package PATs to the calling job's own GITHUB_TOKEN with packages: read, in three steps:
-#   1. Every caller job adds packages: read to its permissions block (a caller with no block keeps
-#      none) and keeps passing its PAT here.
+#   1. Every caller job adds packages: read to its permissions block (a caller with no block needs
+#      no change) and keeps passing its PAT here.
 #   2. Then this file requests packages: read below.
 #   3. Then each caller passes secrets.GITHUB_TOKEN as PACKAGE-TOKEN instead of the PAT.
 # The order is forced. A probe (2026-12-22, runs 50974895453 and 50975142473 of this repository)
@@ -178,12 +178,13 @@ on:
 # cannot come first: a caller job with a partial permissions block that lacks packages: read would
 # make GitHub refuse the whole run at startup.
 #
-# EVERY CALLER MUST GRANT ALL FOUR OF THESE, or none at all (packages: read as well is harmless now
-# and is step 1 above) -- see ci_dotnet.yml's own comment for
+# EVERY CALLER MUST GRANT ALL FOUR OF THESE, or none at all -- see ci_dotnet.yml's own comment for
 # why a partial block is worse than none. id-token: write lives ONLY in this file, never in
 # ci_dotnet.yml, specifically so that file can safely accept checkout-ref (real Dependabot/Renovate
 # PR content) without an OIDC-minting credential being present for whatever code that content
 # brings with it. Never add checkout-ref support to this file.
+#
+# A fifth scope, packages: read, is step 1 above and harmless now.
 permissions:
   checks: write
   contents: read

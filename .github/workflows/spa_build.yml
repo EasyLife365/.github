@@ -66,7 +66,7 @@ on:
        default: 25
    secrets:
      package-token:
-       description: 'Token that reads the private @easylife365 npm packages. Only the install step that downloads from the feed sees it, with --ignore-scripts; no install script, version script or build sees it. Today the caller''s PACKAGE_TOKEN or PACKAGE_TOKEN_READONLY. secrets.GITHUB_TOKEN works only once this file requests packages: read (step 2 of EasyLife365/Operations#594, see the comment above permissions); until then it restores nothing. A caller passing secrets.GITHUB_TOKEN then grants packages: read and contents: read, or has no permissions block at all.'
+       description: 'Token that reads the private @easylife365 npm packages. Only the install step that downloads from the feed sees it, with --ignore-scripts and no git dependencies (yarn and npm would run their prepare script anyway); no install script, version script or build sees it. Today the caller''s PACKAGE_TOKEN or PACKAGE_TOKEN_READONLY. secrets.GITHUB_TOKEN works only once this file requests packages: read (step 2 of EasyLife365/Operations#594, see the comment above permissions); until then it restores nothing. A caller passing secrets.GITHUB_TOKEN then grants packages: read and contents: read, or has no permissions block at all.'
        required: true
      package-token-readonly:
        description: 'A read:packages-only token, used instead of package-token whenever checkout-ref is set -- that path installs real, unreviewed Dependabot/Renovate content. The install step that holds it runs no scripts, but a credential that can also publish should still never be in a job that builds that content. Optional: falls back to package-token if not provided, so an existing caller with no readonly token configured keeps working exactly as before, just without this extra separation until it adds one. Once callers pass secrets.GITHUB_TOKEN (read-only in this job: contents and packages read), the separation is the same token.'
@@ -77,8 +77,8 @@ env:
 
 # PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#217). Products move from long-lived
 # package PATs to the calling job's own GITHUB_TOKEN with packages: read, in three steps:
-#   1. Every caller job adds packages: read to its permissions block (a caller with no block keeps
-#      none) and keeps passing its PAT here.
+#   1. Every caller job adds packages: read to its permissions block (a caller with no block needs
+#      no change) and keeps passing its PAT here.
 #   2. Then this file requests packages: read below.
 #   3. Then each caller passes secrets.GITHUB_TOKEN as package-token instead of the PAT.
 # The order is forced. A probe (2026-12-22, runs 50974895453 and 50975142473 of this repository)
@@ -183,9 +183,17 @@ jobs:
      # treats every package as new and runs all install scripts (the project's own included), from
      # the cache with --offline, so it needs no feed. YARN_IGNORE_PATH keeps a yarn-path in a .yarnrc
      # of the checked-out content from replacing the runner's yarn while the token is set.
+     # yarn v1 ignores --ignore-scripts for a git dependency: it runs a nested install with scripts to
+     # pack one that has a prepare script. So a yarn.lock that resolves anything from git is refused
+     # before the install, and the token never meets that code.
      - name: Download dependencies (yarn, no scripts)
        if: ${{ inputs.yarn }}
-       run: yarn install --frozen-lockfile --ignore-scripts
+       run: |
+         if [ -f yarn.lock ] && grep -nE '^[[:space:]]+resolved "([a-z+]*git[a-z+]*:|ssh:|github:|gitlab:|bitbucket:|https://codeload\.github\.com/|[^"]*\.git(#|"))' yarn.lock; then
+           echo "::error file=yarn.lock::yarn.lock resolves the dependencies above from git, whose prepare script yarn v1 runs even with --ignore-scripts. Install them from a registry instead."
+           exit 1
+         fi
+         yarn install --frozen-lockfile --ignore-scripts
        env:
          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
          NODE_AUTH_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
@@ -201,12 +209,14 @@ jobs:
 
      # The same split for npm: npm ci --ignore-scripts with the token, then npm rebuild without it,
      # which runs the install scripts of every installed package and of the project itself.
+     # --ignore-scripts alone does not stop npm running code from a git dependency, so --allow-git=none
+     # refuses those too, as in security_gate.yml.
      - name: Download dependencies (npm, no scripts)
        uses: bahmutov/npm-install@v1
        if: ${{ !inputs.yarn }}
        with:
          working-directory: ${{ inputs.app-location }}
-         install-command: npm ci --ignore-scripts
+         install-command: npm ci --ignore-scripts --allow-git=none
        env:
          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
          NODE_AUTH_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
