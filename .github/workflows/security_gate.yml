@@ -114,7 +114,7 @@ on:
         default: ''
     secrets:
       package-token:
-        description: 'Token that reads the private EL.* NuGet and @easylife365 npm packages. Only the restore and install steps and the .NET vulnerability listing see it. The npm and yarn installs run no scripts and refuse git dependencies; dotnet restore evaluates the repository''s own MSBuild files. Today the caller''s PACKAGE_TOKEN or PACKAGE_TOKEN_READONLY. secrets.GITHUB_TOKEN works only once this file requests packages: read (step 2 of EasyLife365/Operations#594, see the comment above permissions); until then it restores nothing. A caller passing secrets.GITHUB_TOKEN then grants packages: read and contents: read, or has no permissions block at all.'
+        description: 'Token that reads the private EL.* NuGet and @easylife365 npm packages. Only the restore and install steps (the licence jobs'' installs included) and the .NET vulnerability listing see it. The npm and yarn installs run no scripts and refuse git dependencies (npm on 11.10 or later); dotnet restore evaluates the repository''s own MSBuild files. Today the caller''s PACKAGE_TOKEN or PACKAGE_TOKEN_READONLY. secrets.GITHUB_TOKEN works only once this file requests packages: read (step 2 of EasyLife365/Operations#594, see the comment above permissions); until then it restores nothing. A caller passing secrets.GITHUB_TOKEN then grants packages: read and contents: read, or has no permissions block at all.'
         required: false
       package-token-readonly:
         description: 'A read-only token, used instead of package-token whenever checkout-ref is set -- that path scans real, unreviewed Dependabot/Renovate content, which should never be able to reach a credential that can also publish. Optional: falls back to package-token if not provided, so an existing caller with no readonly token configured keeps working exactly as before, just without this extra separation until it adds one. The licence jobs use it whenever it is provided, with or without checkout-ref, since they only read packages. Once callers pass secrets.GITHUB_TOKEN (read-only in this workflow), the separation is the same token.'
@@ -426,6 +426,7 @@ jobs:
         working-directory: ${{ inputs.node-working-directory }}
         env:
           GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
+          YARN_IGNORE_PATH: '1'
         # yarn v1 ignores --ignore-scripts for a git dependency (a nested install with scripts packs one
         # that has a prepare script), so a yarn.lock that resolves anything from git is refused first.
         run: |
@@ -738,6 +739,7 @@ jobs:
         working-directory: ${{ inputs.node-working-directory }}
         env:
           GITHUB_PACKAGE_TOKEN: ${{ secrets.package-token-readonly || secrets.package-token }}
+          YARN_IGNORE_PATH: '1'
         # yarn v1 ignores --ignore-scripts for a git dependency (a nested install with scripts packs one
         # that has a prepare script), so a yarn.lock that resolves anything from git is refused first.
         run: |

@@ -34,7 +34,7 @@ Every repository calls these rather than copying the steps, so a fix lands once.
 `dependabot_pin_indirect.yml` give the package token only to the steps that download from the private
 feed. The yarn and npm steps run no install script: they install with `--ignore-scripts` and refuse
 git dependencies, whose `prepare` script yarn v1 and npm run even then (a `yarn.lock` that resolves
-anything from git fails the step; npm gets `--allow-git=none`). In `spa_build.yml` a second pass without
+anything from git fails the step; npm gets `--allow-git=none`, which npm 11.10 or later honours and an older npm only warns about). In `spa_build.yml` a second pass without
 the token (`yarn install --offline` after removing `node_modules/.yarn-integrity`, or `npm rebuild`)
 runs the scripts. `dotnet restore` evaluates the repository's own MSBuild files, which can run code, so
 on the `checkout-ref` path it gets the read-only token. In `spa_build.yml` and the npm job of
