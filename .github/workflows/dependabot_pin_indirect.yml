@@ -82,12 +82,23 @@ on:
         default: ''
     secrets:
       GITHUB_PACKAGE_TOKEN:
-        description: Read-only packages token; only the auto-fix install needs it, to resolve @easylife365/*.
+        description: 'Read-only packages token; only the auto-fix install needs it, to resolve @easylife365/*, and only that step (--ignore-scripts) sees it. Today the caller''s PACKAGE_TOKEN_READONLY. secrets.GITHUB_TOKEN works only once this file requests packages: read (step 2 of EasyLife365/Operations#594, see the comment above permissions); until then it resolves nothing. A caller passing secrets.GITHUB_TOKEN then grants packages: read and contents: read, or has no permissions block at all.'
         required: false
       APP_PRIVATE_KEY:
         description: Callers pass APP_PRIVATE_KEY from their own secrets context, which is empty there; the value comes from the dependabot-pin environment of the finish job.
         required: false
 
+# PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#217). Products move from long-lived
+# package PATs to the calling job's own GITHUB_TOKEN with packages: read, in three steps:
+#   1. Every caller job adds packages: read to its permissions block (a caller with no block needs
+#      no change) and keeps passing its PAT here.
+#   2. Then this file requests packages: read below (the pin job only; finish never needs it).
+#   3. Then each caller passes secrets.GITHUB_TOKEN as GITHUB_PACKAGE_TOKEN instead of the PAT.
+# The order is forced. A probe (2026-12-22, runs 50974895453 and 50975142473 of this repository)
+# showed that a caller passing secrets.GITHUB_TOKEN does NOT give this workflow packages: read: the
+# called file's own permissions block caps the token, so the install fails until step 2. And step 2
+# cannot come first: a caller job with a partial permissions block that lacks packages: read would
+# make GitHub refuse the whole run at startup.
 permissions:
   contents: read
 
@@ -277,6 +288,13 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          # yarn v1 ignores --ignore-scripts for a git dependency (a nested install with scripts packs
+          # one that has a prepare script), so a yarn.lock that resolves anything from git is refused
+          # before the install runs with the token.
+          if [ -f yarn.lock ] && grep -nE '^[[:space:]]+resolved "([a-z+]*git[a-z+]*:|ssh:|github:|gitlab:|bitbucket:|https://codeload\.github\.com/|[^"]*\.git(#|"))' yarn.lock; then
+            echo "::error file=yarn.lock::yarn.lock resolves the dependencies above from git, whose prepare script yarn v1 runs even with --ignore-scripts. Install them from a registry instead."
+            exit 1
+          fi
           node --input-type=module <<'EOF'
           import { readFileSync, writeFileSync } from 'node:fs';
           const { field, pins } = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/pins.json`, 'utf8'));
