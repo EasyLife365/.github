@@ -163,9 +163,23 @@ on:
 
     secrets:
       PACKAGE-TOKEN:
+        description: 'Token that reads the private EL.* NuGet packages. Only the restore step sees it; build, tests, Azurite and the checkout of this repository do not. Today the caller''s PACKAGE_TOKEN or PACKAGE_TOKEN_READONLY. secrets.GITHUB_TOKEN works only once this file requests packages: read (step 2 of EasyLife365/Operations#594, see the comment above permissions); until then it restores nothing. A caller passing secrets.GITHUB_TOKEN then grants packages: read next to checks: write, contents: read, pull-requests: write and id-token: write, or has no permissions block at all.'
         required: true
 
-# EVERY CALLER MUST GRANT ALL FOUR OF THESE, or none at all -- see ci_dotnet.yml's own comment for
+# PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#217). Products move from long-lived
+# package PATs to the calling job's own GITHUB_TOKEN with packages: read, in three steps:
+#   1. Every caller job adds packages: read to its permissions block (a caller with no block keeps
+#      none) and keeps passing its PAT here.
+#   2. Then this file requests packages: read below.
+#   3. Then each caller passes secrets.GITHUB_TOKEN as PACKAGE-TOKEN instead of the PAT.
+# The order is forced. A probe (2026-12-22, runs 50974895453 and 50975142473 of this repository)
+# showed that a caller passing secrets.GITHUB_TOKEN does NOT give this workflow packages: read: the
+# called file's own permissions block caps the token, so the restore fails until step 2. And step 2
+# cannot come first: a caller job with a partial permissions block that lacks packages: read would
+# make GitHub refuse the whole run at startup.
+#
+# EVERY CALLER MUST GRANT ALL FOUR OF THESE, or none at all (packages: read as well is harmless now
+# and is step 1 above) -- see ci_dotnet.yml's own comment for
 # why a partial block is worse than none. id-token: write lives ONLY in this file, never in
 # ci_dotnet.yml, specifically so that file can safely accept checkout-ref (real Dependabot/Renovate
 # PR content) without an OIDC-minting credential being present for whatever code that content
@@ -248,6 +262,8 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-nuget-
 
+      # The only step that sees the package token. Build and Test run package code (MSBuild targets,
+      # test adapters) and get none; they restore nothing (--no-restore).
       - name: Install dependencies
         env:
           PROJECT_NAME: ${{ inputs.project-name }}
@@ -321,11 +337,12 @@ jobs:
           sudo apt-get install -y azure-functions-core-tools-4
           func --version
 
+      # No package token: Azurite comes from npmjs.org, and npm install -g runs its install scripts.
+      # A global install also ignores the repository's .npmrc, so nothing here expands
+      # ${GITHUB_PACKAGE_TOKEN}.
       - name: Install Azurite
         if: ${{ inputs.use-azurite && inputs.run-tests }}
         run: npm install -g azurite
-        env:
-          GITHUB_PACKAGE_TOKEN: ${{ secrets.PACKAGE-TOKEN }}
 
       - name: Run Azurite in Background
         if: ${{ inputs.use-azurite && inputs.run-tests }}
@@ -518,15 +535,8 @@ jobs:
           repository: EasyLife365/.github
           ref: main
           path: .shared-github
-          # Was secrets.GITHUB_PACKAGE_TOKEN -- not a secret this file declares (only PACKAGE-TOKEN
-          # is), so this always fell through to github.token regardless of intent. Harmless in
-          # practice (checking out this same public repo works with the default token either way),
-          # but PACKAGE-TOKEN is what was actually meant. Note the || github.token fallback is now
-          # dead: PACKAGE-TOKEN is required: true, so it can never be empty here -- if it were ever
-          # invalid instead, this step (which runs on always() specifically to summarise a failure
-          # elsewhere) would fail too, though restore/build already fail loudly for the same reason
-          # first.
-          token: ${{ secrets.PACKAGE-TOKEN || github.token }}
+          # No token input: checkout's default, this job's github.token, reads this public
+          # repository. A package token is not needed here and is not handed to it.
           persist-credentials: false
           sparse-checkout: |
             scripts/test-summary.mjs

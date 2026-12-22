@@ -114,12 +114,23 @@ on:
         default: ''
     secrets:
       package-token:
-        description: GitHub Packages token used to restore private EL.* and @easylife365 packages.
+        description: 'Token that reads the private EL.* NuGet and @easylife365 npm packages. Only the restore and install steps (which run no scripts) and the .NET vulnerability listing see it. Today the caller''s PACKAGE_TOKEN or PACKAGE_TOKEN_READONLY. secrets.GITHUB_TOKEN works only once this file requests packages: read (step 2 of EasyLife365/Operations#594, see the comment above permissions); until then it restores nothing. A caller passing secrets.GITHUB_TOKEN then grants packages: read and contents: read, or has no permissions block at all.'
         required: false
       package-token-readonly:
-        description: 'A read-only token, used instead of package-token whenever checkout-ref is set -- that path scans real, unreviewed Dependabot/Renovate content, which should never be able to reach a credential that can also publish. Optional: falls back to package-token if not provided, so an existing caller with no readonly token configured keeps working exactly as before, just without this extra separation until it adds one. The licence jobs use it whenever it is provided, with or without checkout-ref, since they only read packages.'
+        description: 'A read-only token, used instead of package-token whenever checkout-ref is set -- that path scans real, unreviewed Dependabot/Renovate content, which should never be able to reach a credential that can also publish. Optional: falls back to package-token if not provided, so an existing caller with no readonly token configured keeps working exactly as before, just without this extra separation until it adds one. The licence jobs use it whenever it is provided, with or without checkout-ref, since they only read packages. Once callers pass secrets.GITHUB_TOKEN (read-only in this workflow), the separation is the same token.'
         required: false
 
+# PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#217). Products move from long-lived
+# package PATs to the calling job's own GITHUB_TOKEN with packages: read, in three steps:
+#   1. Every caller job adds packages: read to its permissions block (a caller with no block keeps
+#      none) and keeps passing its PAT here.
+#   2. Then this file requests packages: read below.
+#   3. Then each caller passes secrets.GITHUB_TOKEN as package-token instead of the PAT.
+# The order is forced. A probe (2026-12-22, runs 50974895453 and 50975142473 of this repository)
+# showed that a caller passing secrets.GITHUB_TOKEN does NOT give this workflow packages: read: the
+# called file's own permissions block caps the token, so the restore fails until step 2. And step 2
+# cannot come first: a caller job with a partial permissions block that lacks packages: read would
+# make GitHub refuse the whole run at startup.
 permissions:
   contents: read
 
@@ -250,9 +261,10 @@ jobs:
     name: .NET dependencies
     if: inputs.dotnet-solution != '' && github.event.pull_request.draft != true && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
+    # The package token is set on Restore and on the listing, which reads the private feed too, and
+    # nowhere else (it was job-wide before #217).
     env:
       GITHUB_PACKAGE_USER_NAME: github-actions
-      GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
     steps:
       # checkout-ref makes this job check out a pull request's own code in a pull_request_target
       # run, which holds secrets, so it is accepted only for a bot's own pull request. github.actor
@@ -319,9 +331,15 @@ jobs:
           dotnet-version: ${{ inputs.dotnet-version }}
 
       - name: Restore
+        env:
+          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
         run: dotnet restore "${{ inputs.dotnet-solution }}"
 
+      # dotnet list package asks every source in the repository's nuget.config, the private feed
+      # included, so it needs the token as well; it builds and runs nothing.
       - name: List vulnerable packages
+        env:
+          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
         run: |
           dotnet list "${{ inputs.dotnet-solution }}" package --vulnerable --include-transitive | tee vulnerable.txt
           if grep -qE '\b(Critical|High)\b' vulnerable.txt; then
@@ -333,11 +351,13 @@ jobs:
     name: npm dependencies
     if: inputs.node && github.event.pull_request.draft != true && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
+    # A non-secret placeholder for every step: yarn v1 expands ${GITHUB_PACKAGE_TOKEN} from the
+    # repository's .npmrc on every command and fails when it is unset. Only the install steps get the
+    # token, and they run with --ignore-scripts, so no lockfile entry runs a hook against it; the
+    # readonly split is still applied for defence in depth and consistency with the other jobs here.
+    # The audits ask the public advisory service and need no token.
     env:
-      # --ignore-scripts below already stops a malicious lockfile entry from running a postinstall
-      # hook against this token; the readonly split is still applied for defence in depth and
-      # consistency with the other jobs in this file.
-      GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
+      GITHUB_PACKAGE_TOKEN: no-package-token-in-this-step
     steps:
       # checkout-ref makes this job check out a pull request's own code in a pull_request_target
       # run, which holds secrets, so it is accepted only for a bot's own pull request. github.actor
@@ -403,6 +423,8 @@ jobs:
       - name: Install without running scripts
         if: inputs.node-package-manager == 'yarn'
         working-directory: ${{ inputs.node-working-directory }}
+        env:
+          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
         run: yarn install --frozen-lockfile --ignore-scripts
 
       # yarn v1 returns a bit mask: 1 info, 2 low, 4 moderate, 8 high, 16 critical.
@@ -425,6 +447,8 @@ jobs:
       - name: Install without running scripts (npm)
         if: inputs.node-package-manager == 'npm'
         working-directory: ${{ inputs.node-working-directory }}
+        env:
+          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
         run: npm ci --ignore-scripts --allow-git=none --no-audit --no-fund
 
       # The same rule as the yarn audit: High or Critical in production dependencies fail, dev-only

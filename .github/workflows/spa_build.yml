@@ -66,15 +66,26 @@ on:
        default: 25
    secrets:
      package-token:
-       description: GitHub Packages token used to restore private @easylife365 npm packages
+       description: 'Token that reads the private @easylife365 npm packages. Only the install step that downloads from the feed sees it, with --ignore-scripts; no install script, version script or build sees it. Today the caller''s PACKAGE_TOKEN or PACKAGE_TOKEN_READONLY. secrets.GITHUB_TOKEN works only once this file requests packages: read (step 2 of EasyLife365/Operations#594, see the comment above permissions); until then it restores nothing. A caller passing secrets.GITHUB_TOKEN then grants packages: read and contents: read, or has no permissions block at all.'
        required: true
      package-token-readonly:
-       description: 'A read:packages-only token, used instead of package-token whenever checkout-ref is set -- that path installs real, unreviewed Dependabot/Renovate content, and npm/yarn install can run arbitrary postinstall scripts from it, which should never be able to reach a credential that can also publish. Optional: falls back to package-token if not provided, so an existing caller with no readonly token configured keeps working exactly as before, just without this extra separation until it adds one.'
+       description: 'A read:packages-only token, used instead of package-token whenever checkout-ref is set -- that path installs real, unreviewed Dependabot/Renovate content. The install step that holds it runs no scripts, but a credential that can also publish should still never be in a job that builds that content. Optional: falls back to package-token if not provided, so an existing caller with no readonly token configured keeps working exactly as before, just without this extra separation until it adds one. Once callers pass secrets.GITHUB_TOKEN (read-only in this job: contents and packages read), the separation is the same token.'
        required: false
 
 env:
   CI: false
 
+# PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#217). Products move from long-lived
+# package PATs to the calling job's own GITHUB_TOKEN with packages: read, in three steps:
+#   1. Every caller job adds packages: read to its permissions block (a caller with no block keeps
+#      none) and keeps passing its PAT here.
+#   2. Then this file requests packages: read below.
+#   3. Then each caller passes secrets.GITHUB_TOKEN as package-token instead of the PAT.
+# The order is forced. A probe (2026-12-22, runs 50974895453 and 50975142473 of this repository)
+# showed that a caller passing secrets.GITHUB_TOKEN does NOT give this workflow packages: read: the
+# called file's own permissions block caps the token, so the restore fails until step 2. And step 2
+# cannot come first: a caller job with a partial permissions block that lacks packages: read would
+# make GitHub refuse the whole run at startup.
 permissions:
    contents: read
    # id-token: write removed -- nothing in this job uses OIDC (no azure/login or equivalent step
@@ -90,6 +101,15 @@ jobs:
    if: ${{ !inputs.skip }}
    runs-on: 'ubuntu-latest'
    timeout-minutes: ${{ inputs.timeout-minutes }}
+   # Non-secret placeholders, not the token. yarn v1 expands ${GITHUB_PACKAGE_TOKEN} from the
+   # repository's .npmrc, and npm/yarn expand ${NODE_AUTH_TOKEN} from the .npmrc setup-node writes,
+   # on EVERY command, and fail when the variable is unset. setup-node also exports NODE_AUTH_TOKEN to
+   # every later step when it is set on its own step, so it must never see the real token. Only the
+   # "Download dependencies" steps below override both with the package token; any other step that
+   # reaches the private feed gets a 401 instead of a credential.
+   env:
+     GITHUB_PACKAGE_TOKEN: no-package-token-in-this-step
+     NODE_AUTH_TOKEN: no-package-token-in-this-step
 
    steps:
      # checkout-ref makes this job check out a pull request's own code in a pull_request_target
@@ -144,16 +164,10 @@ jobs:
          # or comments, so there's no reason to leave a credential on disk for the rest of it.
          persist-credentials: false
 
+     # actions/setup-node@v7 always writes "_authToken=${NODE_AUTH_TOKEN}" into the generated .npmrc
+     # and re-exports NODE_AUTH_TOKEN to every later step when the variable is present here. It gets
+     # the job's placeholder above, never the token: the token set here would reach the build.
      - uses: actions/setup-node@v7
-       env:
-         GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
-         # actions/setup-node@v7 always writes "_authToken=${NODE_AUTH_TOKEN}" into the generated
-         # .npmrc, unlike v4 which only wrote it when the variable was set. It only re-exports
-         # NODE_AUTH_TOKEN to later steps if the variable was already present when this step ran, so
-         # it has to be set here -- not on the install/build steps below -- to avoid every later
-         # yarn/npm invocation failing with "Failed to replace env in config: ${NODE_AUTH_TOKEN}".
-         # Matches the same fix already applied in ci_react_build.yml/ci_react_unit_tests.yml.
-         NODE_AUTH_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
        with:
          node-version: '24.x'
          registry-url: 'https://npm.pkg.github.com'
@@ -163,18 +177,44 @@ jobs:
        if: ${{ inputs.yarn }}
        run: npm install -g yarn@1
 
-     - name: Install dependencies
+     # Two passes, so no install script of a dependency runs next to the package token. The first
+     # downloads everything into yarn's cache and links node_modules with --ignore-scripts, holding the
+     # token. The second holds only the placeholders: with node_modules/.yarn-integrity gone, yarn
+     # treats every package as new and runs all install scripts (the project's own included), from
+     # the cache with --offline, so it needs no feed. YARN_IGNORE_PATH keeps a yarn-path in a .yarnrc
+     # of the checked-out content from replacing the runner's yarn while the token is set.
+     - name: Download dependencies (yarn, no scripts)
        if: ${{ inputs.yarn }}
-       run: yarn install --frozen-lockfile
+       run: yarn install --frozen-lockfile --ignore-scripts
        env:
          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
+         NODE_AUTH_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
+         YARN_IGNORE_PATH: '1'
 
-     - uses: bahmutov/npm-install@v1
+     - name: Run the install scripts (yarn, no package token)
+       if: ${{ inputs.yarn }}
+       env:
+         YARN_IGNORE_PATH: '1'
+       run: |
+         rm -f node_modules/.yarn-integrity
+         yarn install --frozen-lockfile --offline
+
+     # The same split for npm: npm ci --ignore-scripts with the token, then npm rebuild without it,
+     # which runs the install scripts of every installed package and of the project itself.
+     - name: Download dependencies (npm, no scripts)
+       uses: bahmutov/npm-install@v1
        if: ${{ !inputs.yarn }}
        with:
          working-directory: ${{ inputs.app-location }}
+         install-command: npm ci --ignore-scripts
        env:
          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
+         NODE_AUTH_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
+
+     - name: Run the install scripts (npm, no package token)
+       if: ${{ !inputs.yarn }}
+       working-directory: ${{ inputs.app-location }}
+       run: npm rebuild
 
      - uses: EasyLife365/get-version-action@v1.2.2
        id: version
@@ -184,12 +224,12 @@ jobs:
        run: npm version ${{ steps.version.outputs.versionWithoutV }} --no-git-tag-version
        working-directory: ${{ inputs.app-location }}
 
+     # yarn version runs the project's preversion/version/postversion scripts; the placeholders are
+     # enough for yarn to read the .npmrc, it needs no feed.
      - name: Set version (yarn)
        if: ${{ inputs.yarn }}
        run: yarn version --new-version ${{ steps.version.outputs.versionWithoutV }} --no-git-tag-version
        working-directory: ${{ inputs.app-location }}
-       env:
-         GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
 
      - name: Override telemetry env variable
        if: inputs.telemetry-client-id != ''
@@ -199,19 +239,17 @@ jobs:
        if: inputs.telemetry-connection-string != ''
        run: echo "${{ inputs.telemetry-connection-string-env-name }}=${{ inputs.telemetry-connection-string }}" >> "$GITHUB_ENV"
 
+     # The build runs code of the dependencies (vite plugins, build tools) and gets the placeholders
+     # only: a build script that downloads from the private feed itself fails with a 401.
      - name: Build (npm)
        if: ${{ !inputs.yarn }}
        run: "npm run build:${{ inputs.app-target }}"
        working-directory: ${{ inputs.app-location }}
-       env:
-         GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
 
      - name: Build (yarn)
        if: ${{ inputs.yarn }}
        run: "yarn build:${{ inputs.app-target }}"
        working-directory: ${{ inputs.app-location }}
-       env:
-         GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
 
      - name: Upload build app artifact
        if: ${{ inputs.upload-artifact }}
