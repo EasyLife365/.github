@@ -81,7 +81,7 @@ env:
 # steps get can write nothing, also on the path that builds an unreviewed Dependabot/Renovate bump
 # (checkout-ref). A pull request from a fork is refused before the checkout (first step).
 #
-# A CALLER GRANTS contents: read AND packages: read, or has no permissions block at all: anything a
+# A CALLER MUST GRANT contents: read AND packages: read, or have no permissions block at all: anything a
 # PARTIAL caller block leaves out becomes "none", and GitHub then refuses the whole run at startup.
 permissions:
    contents: read
@@ -118,7 +118,7 @@ jobs:
        if: ${{ startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name != github.repository }}
        shell: bash
        run: |
-         echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository and open the pull request from there."
+         echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository, or ask a maintainer to, and open the pull request from there."
          exit 1
 
      # checkout-ref makes this job check out a pull request's own code in a pull_request_target

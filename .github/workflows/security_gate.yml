@@ -26,7 +26,7 @@ name: Security gate
 #         dotnet-solution: EL.Core.sln
 #
 # No secret: the jobs that restore or install read the organization's internal packages with their
-# own token. A caller job with a permissions block grants contents: read AND packages: read (see the
+# own token. A caller job with a permissions block must grant contents: read AND packages: read (see the
 # comment above permissions).
 #
 # A repository with a package-lock.json instead of a yarn.lock sets node-package-manager. A frontend in
@@ -130,7 +130,7 @@ on:
 # (checkout-ref). A job holding packages: read refuses a pull request from a fork before the
 # checkout (its first step): any code the job runs can read the job's token.
 #
-# A CALLER GRANTS contents: read AND packages: read, or has no permissions block at all: anything a
+# A CALLER MUST GRANT contents: read AND packages: read, or have no permissions block at all: anything a
 # PARTIAL caller block leaves out becomes "none", and GitHub then refuses the whole run at startup.
 permissions:
   contents: read
@@ -278,7 +278,7 @@ jobs:
         if: ${{ startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name != github.repository }}
         shell: bash
         run: |
-          echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository and open the pull request from there."
+          echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository, or ask a maintainer to, and open the pull request from there."
           exit 1
 
       # checkout-ref makes this job check out a pull request's own code in a pull_request_target
@@ -385,7 +385,7 @@ jobs:
         if: ${{ startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name != github.repository }}
         shell: bash
         run: |
-          echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository and open the pull request from there."
+          echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository, or ask a maintainer to, and open the pull request from there."
           exit 1
 
       # checkout-ref makes this job check out a pull request's own code in a pull_request_target
@@ -509,9 +509,10 @@ jobs:
   # so its own dependencies cannot drift or run an install script (its overrides: readme.md, Tools).
   # Dependabot tracks that directory; nuget-license has no manifest to track, so bump it here by hand.
   #
-  # The job's token (contents: read, packages: read) is given to the restore and install steps only:
-  # the steps that run the tools and the reporter (which run code from the scanned dependency
-  # graph's metadata) never get it in their environment.
+  # The job's token (contents: read, packages: read) is given to the restore and install steps, and
+  # as GH_TOKEN to the step that reads .licenceignore through the API; the steps that run the tools
+  # and the reporter (which run code from the scanned dependency graph's metadata) never get it in
+  # their environment.
   #
   # Exclusions are read from .licenceignore on the DEFAULT BRANCH through the API, never from the
   # checkout being scanned, for the same reason as .trufflehogignore above: a pull request could
@@ -538,7 +539,7 @@ jobs:
         if: ${{ startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name != github.repository }}
         shell: bash
         run: |
-          echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository and open the pull request from there."
+          echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository, or ask a maintainer to, and open the pull request from there."
           exit 1
 
       # checkout-ref makes this job check out a pull request's own code in a pull_request_target
@@ -695,7 +696,7 @@ jobs:
         if: ${{ startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name != github.repository }}
         shell: bash
         run: |
-          echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository and open the pull request from there."
+          echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository, or ask a maintainer to, and open the pull request from there."
           exit 1
 
       # checkout-ref makes this job check out a pull request's own code in a pull_request_target

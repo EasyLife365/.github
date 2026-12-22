@@ -146,7 +146,7 @@ on:
 #                         call's TRX files and publishes them; it never checks out or runs code.
 # A pull request from a fork is refused in run-tests before the checkout (see the first step).
 #
-# A CALLER GRANTS checks: write, contents: read, packages: read AND pull-requests: write, or has no
+# A CALLER MUST GRANT checks: write, contents: read, packages: read AND pull-requests: write, or have no
 # permissions block at all. A reusable workflow's permissions are a REQUEST, capped by the caller's
 # job: anything a PARTIAL caller block leaves out becomes "none", and GitHub then refuses the whole
 # run at startup, before a single job begins. A caller with no block inherits the repository
@@ -174,7 +174,8 @@ jobs:
       contents: read
       packages: read
     outputs:
-      results-artifact: ${{ steps.results-name.outputs.name }}
+      # Empty when no TRX was uploaded: publish-test-results is then skipped.
+      results-artifact-id: ${{ steps.upload-results.outputs.artifact-id }}
 
     steps:
       # The job's token reads the organization's internal packages, and any code the job runs can read
@@ -185,7 +186,7 @@ jobs:
         if: ${{ startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name != github.repository }}
         shell: bash
         run: |
-          echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository and open the pull request from there."
+          echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository, or ask a maintainer to, and open the pull request from there."
           exit 1
 
       # checkout-ref makes this job check out a pull request's own code in a pull_request_target
@@ -230,8 +231,8 @@ jobs:
           echo "checkout-ref accepted: the head commit of a pull request opened by $PR_AUTHOR in $REPOSITORY."
 
       # github.job is this file's job id in every call, so two calls in one run gave their test
-      # results the same artifact name (EasyLife365-Identity had two test-results-run-tests-1).
-      # publish-test-results downloads by name, so the name gets a random part.
+      # results the same artifact name (EasyLife365-Identity had two test-results-run-tests-1). The
+      # name gets a random part so two uploads never clash; publish-test-results downloads by id.
       - name: Name the test results
         id: results-name
         shell: bash
@@ -286,9 +287,10 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-nuget-
 
-      # The only step given the token, this job's own (contents: read, packages: read). Build and
-      # Test run package code (MSBuild targets, test adapters) and get none in their environment;
-      # they restore nothing (--no-restore).
+      # The only step that gets the token in its environment, this job's own (contents: read,
+      # packages: read); the checkouts take it as their default input without persisting it. Build
+      # and Test run package code (MSBuild targets, test adapters) and get none; they restore
+      # nothing (--no-restore).
       - name: Install dependencies
         env:
           PROJECT_NAME: ${{ inputs.project-name }}
@@ -530,8 +532,8 @@ jobs:
           repository: EasyLife365/.github
           ref: main
           path: .shared-github
-          # No token input: checkout's default, this job's github.token, reads this public
-          # repository. A package token is not needed here and is not handed to it.
+          # No token input: checkout's default, this job's github.token (read only), reads this
+          # public repository; persist-credentials: false keeps it off the disk.
           persist-credentials: false
           sparse-checkout: |
             scripts/test-summary.mjs
@@ -547,6 +549,7 @@ jobs:
       # Keep the TRX. It is what makes two runs comparable -- which tests were executed then and
       # are not now -- and after the run the logs alone cannot answer that.
       - name: Upload test results
+        id: upload-results
         if: ${{ always() && inputs.run-tests }}
         uses: actions/upload-artifact@v7.0.2
         with:
@@ -572,7 +575,7 @@ jobs:
     # A literal: a skipped job posts its name unevaluated (#210).
     name: publish-test-results
     needs: run-tests
-    if: ${{ !cancelled() && inputs.run-tests && needs.run-tests.outputs.results-artifact != '' }}
+    if: ${{ !cancelled() && inputs.run-tests && needs.run-tests.outputs.results-artifact-id != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -581,24 +584,23 @@ jobs:
       pull-requests: write
 
     steps:
-      # Fails when run-tests wrote no TRX (if-no-files-found: ignore uploads nothing); then there is
-      # nothing to publish.
+      # By id, not by name: the id is unique in the run, and it is set only when a TRX was uploaded.
+      # Pinned to a commit: this job holds write scopes.
       - name: Download the test results
-        id: download
-        continue-on-error: true
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.run-tests.outputs.results-artifact }}
+          artifact-ids: ${{ needs.run-tests.outputs.results-artifact-id }}
           path: TestResults
+          # Files straight into TestResults, never a folder per artifact; the glob below copes with both.
+          merge-multiple: true
 
       # Deliberately not gated on use-test-logger. That input turns off *logger arguments* for MTP
       # runners that reject them; those runners still write TRX, and gating the publish on it left
       # repositories that set it false -- Mail's live suite among them -- with no check run at all.
       - name: Publish test results
-        if: ${{ steps.download.outcome == 'success' }}
         uses: EnricoMi/publish-unit-test-result-action@v2
         continue-on-error: true
         with:
           files: |
-            TestResults/*.trx
+            TestResults/**/*.trx
           action_fail: false

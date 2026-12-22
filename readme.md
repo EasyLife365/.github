@@ -31,21 +31,26 @@ Every repository calls these rather than copying the steps, so a fix lands once.
 ### Package token
 
 The private `EL.*` and `@easylife365` packages are internal, so every workflow of a repository in the
-enterprise reads them with its own `GITHUB_TOKEN` and `packages: read` (EasyLife365/Operations#594,
+enterprise can read them with its own `GITHUB_TOKEN` and `packages: read` (EasyLife365/Operations#594,
 EasyLife365/.github#219). `ci_dotnet.yml`, `ci_dotnet_azure.yml`, `spa_build.yml`, `security_gate.yml` and
 `dependabot_pin_indirect.yml` take no package token from the caller: the job that restores or installs
-requests `packages: read` and gives its own token to those steps only.
+requests `packages: read` and puts its own token in the environment of the restore and install steps,
+the .NET vulnerability listing, and the step of the licence jobs that reads `.licenceignore` through the
+API. Checkouts take it as their default input and never persist it.
 
 - **No write scope next to unreviewed code.** Any code a job runs can read that job's token, and a job
   that restores runs code nobody reviewed (the packages, and with `checkout-ref` a Dependabot or
-  Renovate bump). So those jobs hold read scopes only. In `ci_dotnet.yml` and `ci_dotnet_azure.yml` a
-  second job, `publish-test-results`, holds `checks: write` and `pull-requests: write`: it downloads
-  the call's TRX files and publishes them, and never checks out or runs code. In `security_gate.yml` the
-  secret scan keeps `contents: read`.
-- **No fork code next to the token.** Every job that holds `packages: read` fails in its first step,
-  before the checkout, for a pull request from a fork (any pull request event). Push the branch to the
-  repository instead. A caller whose own job is skipped for a fork would let it pass unscanned, so the
-  shared jobs refuse rather than skip.
+  Renovate bump). So those jobs hold no write scope, with one exception: `run-tests` in
+  `ci_dotnet_azure.yml` holds `id-token: write` for the Azure sign-in, and that file takes no
+  `checkout-ref`. In `ci_dotnet.yml` and `ci_dotnet_azure.yml` a second job, `publish-test-results`,
+  holds `checks: write` and `pull-requests: write`: it downloads the call's TRX files and publishes them,
+  and never checks out or runs code. In `security_gate.yml` the secret scan keeps `contents: read`.
+- **No fork code next to the token.** The jobs that check out and restore or install fail in their
+  first step, before the checkout, for a pull request from a fork (any pull request event). A skipped
+  job counts as passing for a required check, so a fork pull request would merge unscanned; the shared
+  jobs fail instead. The contributor, or a maintainer, pushes the branch to the repository and opens
+  the pull request from there. The `pin` job of `dependabot_pin_indirect.yml` has no such step: it
+  checks out and installs only a Dependabot branch of the same repository, and passes for anything else.
 - **No install script next to the token.** The yarn and npm steps that hold it install with
   `--ignore-scripts` and refuse git dependencies, whose `prepare` script yarn v1 and npm run even then (a
   `yarn.lock` that resolves anything from git fails the step; npm gets `--allow-git=none`, which npm 11.10
@@ -55,7 +60,7 @@ requests `packages: read` and gives its own token to those steps only.
   placeholder in `GITHUB_PACKAGE_TOKEN` (and `NODE_AUTH_TOKEN` in `spa_build.yml`), so yarn can still read
   the `.npmrc`.
 
-**A caller job with a permissions block grants every scope the workflow requests, `packages: read`
+**A caller job with a permissions block must grant every scope the workflow requests, `packages: read`
 included; a caller with no block needs none.** A reusable workflow's permissions are a request capped by
 the caller's job, and a scope a partial block leaves out makes GitHub refuse the whole run at startup.
 The old secrets (`PACKAGE-TOKEN`, `PACKAGE-TOKEN-READONLY`, `package-token`, `package-token-readonly`,

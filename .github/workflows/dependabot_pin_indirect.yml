@@ -92,7 +92,7 @@ on:
 # the pin job requests packages: read; finish never needs it. The pin job checks out and installs
 # only a same-repository Dependabot branch (IS_DEPENDABOT), so no code of a fork runs next to it.
 #
-# A CALLER GRANTS contents: read AND packages: read, or has no permissions block at all: anything a
+# A CALLER MUST GRANT contents: read AND packages: read, or have no permissions block at all: anything a
 # PARTIAL caller block leaves out becomes "none", and GitHub then refuses the whole run at startup.
 permissions:
   contents: read
