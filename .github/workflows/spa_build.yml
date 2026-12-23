@@ -1,12 +1,14 @@
 name: SPA Build
 
 # FOR RELEASED VERSIONS ONLY. Tags and hotfix branches from before 2026-12-23 call this name at @main,
-# pass a package token and do not grant packages: read. They cannot be changed, so this file must keep
+# pass a package token and do not grant packages: read. A tag cannot be changed, so this file must keep
 # starting for them (EasyLife365/.github#224): never request another permission, never remove an input or
 # a secret, never add a required one. A caller on main uses spa_build_v2.yml.
 #
 # It is the same workflow as spa_build_v2.yml, with two differences: it does not request packages: read, and
-# the install takes the caller's package token. A security fix goes into both files.
+# the install takes the caller's package token. A security fix goes into every version of
+# the file. The secrets the callers pass (PACKAGE_TOKEN, PACKAGE_TOKEN_READONLY) must stay valid until no
+# supported version passes them.
 
 on:
   workflow_call:
@@ -226,7 +228,7 @@ jobs:
      # refuses those too, as in security_gate.yml (npm 11.10 or later; an older npm only warns about
      # the unknown flag).
      - name: Download dependencies (npm, no scripts)
-       uses: bahmutov/npm-install@v1
+       uses: bahmutov/npm-install@20216767ca67f0f7b4d095dc5859c5700a6581cb # v1.12.1
        if: ${{ !inputs.yarn }}
        with:
          working-directory: ${{ inputs.app-location }}

@@ -1,12 +1,14 @@
 name: Dotnet Build & Test (Azure)
 
 # FOR RELEASED VERSIONS ONLY. Tags and hotfix branches from before 2026-12-23 call this name at @main,
-# pass a package token and do not grant packages: read. They cannot be changed, so this file must keep
+# pass a package token and do not grant packages: read. A tag cannot be changed, so this file must keep
 # starting for them (EasyLife365/.github#224): never request another permission, never remove an input or
 # a secret, never add a required one. A caller on main uses ci_dotnet_azure_v2.yml.
 #
 # It is the same workflow as ci_dotnet_azure_v2.yml, with two differences: it does not request packages: read, and
-# the restore takes the caller's package token. A security fix goes into both files.
+# the restore takes the caller's package token. A security fix goes into every version of
+# the file. The secrets the callers pass (PACKAGE_TOKEN, PACKAGE_TOKEN_READONLY) must stay valid until no
+# supported version passes them.
 
 # Split out of ci_dotnet.yml so that workflow could drop id-token: write entirely and safely
 # accept a caller-supplied checkout-ref for Dependabot/Renovate PRs (see EasyLife365/.github-
