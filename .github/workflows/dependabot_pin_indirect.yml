@@ -27,10 +27,10 @@
 # other pull request: the job still runs and passes, so the check is always present for a
 # required-status rule.
 #
-# Why two jobs: the install can run package-manager code. It runs here with only the read-only
-# packages token and `--ignore-scripts`, `YARN_IGNORE_PATH`, on a branch whose diff against its
-# trusted base is limited to package.json and the lockfile and whose actor and triggering actor
-# are dependabot[bot]. The app key is never in that job.
+# Why two jobs: the install can run package-manager code. It runs here with only the pin job's own
+# token (contents: read, packages: read) and `--ignore-scripts`, `YARN_IGNORE_PATH`, on a branch
+# whose diff against its trusted base is limited to package.json and the lockfile and whose actor
+# and triggering actor are dependabot[bot]. The app key is never in that job.
 # Once the app has pushed, Dependabot treats the branch as edited and refuses `@dependabot
 # rebase`; `@dependabot recreate` rebuilds it and the pin is added again.
 #
@@ -49,11 +49,10 @@
 #         auto-fix: true          # optional; needs the dependabot-pin environment and key
 #         reviewer: plamber       # optional; requested after a fix, or when none was possible
 #       secrets:
-#         GITHUB_PACKAGE_TOKEN: ${{ secrets.PACKAGE_TOKEN_READONLY }}   # auto-fix only
 #         # The key is a secret of the repository's dependabot-pin environment, which the caller job
 #         # cannot use; GitHub still requires the caller to pass it, and it then resolves from the
 #         # environment of the finish job. Without this line finish gets an empty key.
-#         APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}                # auto-fix only
+#         APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}   # auto-fix only
 # A repository that leaves this line out gets a red check and nobody is asked: finish cannot mint a token
 # without the key, so it cannot comment or request a review either.
 name: Pin indirect Dependabot bumps
@@ -82,23 +81,19 @@ on:
         default: ''
     secrets:
       GITHUB_PACKAGE_TOKEN:
-        description: 'Read-only packages token; only the auto-fix install needs it, to resolve @easylife365/*, and only that step (--ignore-scripts) sees it. Today the caller''s PACKAGE_TOKEN_READONLY. secrets.GITHUB_TOKEN works only once this file requests packages: read (step 2 of EasyLife365/Operations#594, see the comment above permissions); until then it resolves nothing. A caller passing secrets.GITHUB_TOKEN then grants packages: read and contents: read, or has no permissions block at all.'
+        description: 'Deprecated and unused: the auto-fix install reads the packages with the pin job''s own token (see the comment above permissions). Still declared so a caller that passes it keeps starting; it goes in a later change (EasyLife365/.github#219). Do not pass it in a new caller.'
         required: false
       APP_PRIVATE_KEY:
         description: Callers pass APP_PRIVATE_KEY from their own secrets context, which is empty there; the value comes from the dependabot-pin environment of the finish job.
         required: false
 
-# PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#217). Products move from long-lived
-# package PATs to the calling job's own GITHUB_TOKEN with packages: read, in three steps:
-#   1. Every caller job adds packages: read to its permissions block (a caller with no block needs
-#      no change) and keeps passing its PAT here.
-#   2. Then this file requests packages: read below (the pin job only; finish never needs it).
-#   3. Then each caller passes secrets.GITHUB_TOKEN as GITHUB_PACKAGE_TOKEN instead of the PAT.
-# The order is forced. A probe (2026-12-22, runs 50974895453 and 50975142473 of this repository)
-# showed that a caller passing secrets.GITHUB_TOKEN does NOT give this workflow packages: read: the
-# called file's own permissions block caps the token, so the install fails until step 2. And step 2
-# cannot come first: a caller job with a partial permissions block that lacks packages: read would
-# make GitHub refuse the whole run at startup.
+# PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#219). The private @easylife365
+# packages are internal, so the auto-fix install reads them with the pin job's own token, and only
+# the pin job requests packages: read; finish never needs it. The pin job checks out and installs
+# only a same-repository Dependabot branch (IS_DEPENDABOT), so no code of a fork runs next to it.
+#
+# A CALLER MUST GRANT contents: read AND packages: read, or have no permissions block at all: anything a
+# PARTIAL caller block leaves out becomes "none", and GitHub then refuses the whole run at startup.
 permissions:
   contents: read
 
@@ -107,6 +102,9 @@ jobs:
   pin:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
     concurrency:
       group: pin-indirect-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
@@ -281,8 +279,8 @@ jobs:
         id: fix
         if: steps.safe.outputs.safe == 'true'
         env:
-          GITHUB_PACKAGE_TOKEN: ${{ secrets.GITHUB_PACKAGE_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_PACKAGE_TOKEN }}
+          GITHUB_PACKAGE_TOKEN: ${{ github.token }}
+          NODE_AUTH_TOKEN: ${{ github.token }}
           # Never follow a yarn-path in .yarnrc; the runner's own yarn 1 is used.
           YARN_IGNORE_PATH: '1'
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}

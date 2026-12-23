@@ -30,33 +30,45 @@ Every repository calls these rather than copying the steps, so a fix lands once.
 
 ### Package token
 
-`ci_dotnet.yml`, `ci_dotnet_azure.yml`, `spa_build.yml`, `security_gate.yml` and
-`dependabot_pin_indirect.yml` give the package token only to the steps that download from the private
-feed. The yarn and npm steps run no install script: they install with `--ignore-scripts` and refuse
-git dependencies, whose `prepare` script yarn v1 and npm run even then (a `yarn.lock` that resolves
-anything from git fails the step; npm gets `--allow-git=none`, which npm 11.10 or later honours and an older npm only warns about). In `spa_build.yml` a second pass without
-the token (`yarn install --offline` after removing `node_modules/.yarn-integrity`, or `npm rebuild`)
-runs the scripts. `dotnet restore` evaluates the repository's own MSBuild files, which can run code, so
-on the `checkout-ref` path it gets the read-only token. In `spa_build.yml` and the npm job of
-`security_gate.yml`, every other step gets a non-secret placeholder in `GITHUB_PACKAGE_TOKEN` (and
-`NODE_AUTH_TOKEN` in `spa_build.yml`), so yarn can still read the `.npmrc`. `release_nuget_packages.yml`
-publishes and keeps its PAT.
+The private `EL.*` and `@easylife365` packages are internal, so every workflow of a repository in the
+enterprise can read them with its own `GITHUB_TOKEN` and `packages: read` (EasyLife365/Operations#594,
+EasyLife365/.github#219). `ci_dotnet.yml`, `ci_dotnet_azure.yml`, `spa_build.yml`, `security_gate.yml` and
+`dependabot_pin_indirect.yml` take no package token from the caller: the job that restores or installs
+requests `packages: read` and puts its own token in the environment of the restore and install steps,
+the .NET vulnerability listing, and the step of the licence jobs that reads `.licenceignore` through the
+API. Checkouts, `actions/setup-node` and the publish action take it as their default token input;
+checkouts never persist it.
 
-Moving callers from package PATs to their own `GITHUB_TOKEN` (EasyLife365/Operations#594) goes in three
-steps, in this order:
+- **No write scope next to unreviewed code.** Any code a job runs can read that job's token, and a job
+  that restores runs code nobody reviewed (the packages, and with `checkout-ref` a Dependabot or
+  Renovate bump). So those jobs hold no write scope, with one exception: `run-tests` in
+  `ci_dotnet_azure.yml` holds `id-token: write` for the Azure sign-in, and that file takes no
+  `checkout-ref`. In `ci_dotnet.yml` and `ci_dotnet_azure.yml` a second job, `publish-test-results`,
+  holds `checks: write` and `pull-requests: write`: it downloads the call's TRX files and publishes them,
+  and never checks out or runs code. In `security_gate.yml` the secret scan keeps `contents: read`.
+- **No fork code next to the token.** The jobs that check out and restore or install fail in their
+  first step, before the checkout, for a pull request from a fork (any pull request event). A skipped
+  job counts as passing for a required check, so a fork pull request would merge unscanned; the shared
+  jobs fail instead. The contributor, or a maintainer, pushes the branch to the repository and opens
+  the pull request from there. The `pin` job of `dependabot_pin_indirect.yml` has no such step: it
+  checks out and installs only a Dependabot branch of the same repository, and passes for anything else.
+- **No install step that holds the token runs scripts.** Scripts that run later in the same job can
+  still read the token, which is read-only. The yarn and npm steps that hold it install with
+  `--ignore-scripts` and refuse git dependencies, whose `prepare` script yarn v1 and npm run even then (a
+  `yarn.lock` that resolves anything from git fails the step; npm gets `--allow-git=none`, which npm 11.10
+  or later honours and an older npm only warns about). In `spa_build.yml` a second pass without the token
+  (`yarn install --offline` after removing `node_modules/.yarn-integrity`, or `npm rebuild`) runs the
+  scripts. In `spa_build.yml` and the npm job of `security_gate.yml`, every other step gets a non-secret
+  placeholder in `GITHUB_PACKAGE_TOKEN` (and `NODE_AUTH_TOKEN` in `spa_build.yml`), so yarn can still read
+  the `.npmrc`.
 
-1. Every caller job that calls one of the five workflows adds `packages: read` to its permissions block,
-   next to every scope the workflow requests, and keeps passing its PAT. A caller with no permissions
-   block needs no change.
-2. The five workflows request `packages: read` themselves.
-3. Each caller passes `secrets.GITHUB_TOKEN` instead of the PAT. Open for that PR, not decided yet: what
-   `PACKAGE-TOKEN-READONLY` of `ci_dotnet.yml` takes then, since that job's `GITHUB_TOKEN` can also write
-   checks and pull request comments.
-
-Passing `secrets.GITHUB_TOKEN` before step 2 restores nothing: the called workflow's own permissions block
-caps the token, whatever the caller grants (verified on 2026-12-22). Step 2 cannot come first either: a
-caller job with a partial permissions block that lacks `packages: read` would make GitHub refuse the run
-at startup.
+**A caller job with a permissions block must grant every scope the workflow requests, `packages: read`
+included; a caller with no block needs none.** A reusable workflow's permissions are a request capped by
+the caller's job, and a scope a partial block leaves out makes GitHub refuse the whole run at startup.
+The old secrets (`PACKAGE-TOKEN`, `PACKAGE-TOKEN-READONLY`, `package-token`, `package-token-readonly`,
+`GITHUB_PACKAGE_TOKEN`) are still declared, unused and optional, so a caller that passes them keeps
+starting; a later change removes them. `release_nuget_packages.yml` publishes and keeps its `PACKAGE-TOKEN`.
+The `ci_react_*` workflows still take their package token from the caller.
 
 ### Security gate
 
@@ -80,17 +92,15 @@ jobs:
       node: true
       node-package-manager: npm
       node-working-directory: EL.Onboarding   # omit when package-lock.json is at the root
-    secrets:
-      package-token: ${{ secrets.PACKAGE_TOKEN }}
 ```
 
 The npm mode runs `npm ci --ignore-scripts --allow-git=none` (the lockfile exactly; no install script and,
-on npm 11.10 or later, no git dependency runs while the package token is in reach) and then
+on npm 11.10 or later, no git dependency runs while the job's token is in reach) and then
 `npm audit --audit-level=high --omit=dev`: as in the yarn mode, only **High or Critical advisories in
 production dependencies fail**; development dependencies and anything below High do not. The two differ
 when the advisory service cannot be reached: `npm audit` exits non-zero, so the job fails, whereas the yarn
 mode lets that pass. A rerun clears a transient outage. The token handling is the same as in the yarn mode
-(the read-only token whenever `checkout-ref` is set in the advisory job, no cache). Not covered: a repository with several
+(the job's own read-only token on the install only, no cache). Not covered: a repository with several
 lockfiles in several folders needs one call per folder.
 
 **The licence check reports first.** By default it only reports: findings are warnings, a summary on the
@@ -161,7 +171,7 @@ restore, a `yarn-path` setting). An author with write access can therefore influ
 report-only mode and when enforcing alike. The check protects against honest mistakes, an AI assistant
 pulling in an incompatible dependency, and licence changes upstream; it is not a control against a hostile
 author. What a pull request cannot do: edit the exclusion list (it is read from the default branch), reach
-the package token from the tool and report steps (it is given to restore and install only), or change the
+a token that writes (the licence jobs hold only `contents: read` and `packages: read`), or change the
 policy, reporter and lister lockfile, which come from this repository at the workflow's own commit. The
 lister runs under Node 24 from a copy outside the scanned workspace.
 
