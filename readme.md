@@ -79,8 +79,8 @@ feed fails the install with an authentication error; a library that needs one ta
 - **Results.** In `ci_react_unit_tests.yml` and `ci_react_storybook_tests.yml` a `publish-test-results` job
   publishes the results of all shards as one check (`Test Results`, `Storybook Test Results`). As above, only
   that job holds `checks: write` and `pull-requests: write`, and it runs no code of the repository. The check
-  is a report: it covers the shards that wrote `junit.xml` (a re-run keeps a shard's older file), and the run
-  fails through the test jobs.
+  is a report: it covers the shards that wrote `junit.xml` (on a re-run, a shard that writes none keeps its older
+  file), and the run fails through the test jobs.
 - **Publishing.** `ci_react_publish.yml` keeps its `GITHUB_PACKAGE_TOKEN`, and only its publish step reads it.
   The job's own token holds `contents: read` only.
 
