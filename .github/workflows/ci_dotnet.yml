@@ -1,5 +1,15 @@
 name: Dotnet Build & Test
 
+# FOR RELEASED VERSIONS ONLY. Tags and hotfix branches from before 2026-12-23 call this name at @main,
+# pass a package token and do not grant packages: read. A tag cannot be changed, so this file must keep
+# starting for them (EasyLife365/.github#224): never request another permission, never remove an input or
+# a secret, never add a required one. A caller on main uses ci_dotnet_v2.yml.
+#
+# It is the same workflow as ci_dotnet_v2.yml, with two differences: it does not request packages: read, and
+# the restore takes the caller's package token. A security fix goes into every version of
+# the file. The secrets the callers pass (PACKAGE_TOKEN, PACKAGE_TOKEN_READONLY) must stay valid until no
+# supported version passes them.
+
 on:
   workflow_call:
 
@@ -127,26 +137,24 @@ on:
 
     secrets:
       PACKAGE-TOKEN:
-        description: 'Deprecated and unused: the restore reads the packages with the token of run-tests (see the comment above permissions). Still declared so a caller that passes it keeps starting; it goes in a later change (EasyLife365/.github#219). Do not pass it in a new caller.'
+        description: 'Token that reads the private EL.* NuGet packages. Only the restore step gets it.'
         required: false
       PACKAGE-TOKEN-READONLY:
-        description: 'Deprecated and unused, like PACKAGE-TOKEN.'
+        description: 'A read-only token, used instead of PACKAGE-TOKEN when checkout-ref is set (unreviewed Dependabot/Renovate content). Falls back to PACKAGE-TOKEN.'
         required: false
 
-# PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#219). The private EL.* packages are
-# internal, so every workflow of a repository in the enterprise can read them with its own
-# GITHUB_TOKEN and packages: read. run-tests restores with its own token; no package token comes
-# from the caller.
+# PACKAGE TOKEN: the caller passes it, and only the restore step of run-tests gets it. The job's own
+# token cannot read the private EL.* packages, because packages: read is not requested (see the top).
 #
 # Two jobs, because any code a job runs can read that job's token (a step can read the runner's
 # memory with sudo), and run-tests runs code nobody reviewed: the head of a Dependabot/Renovate pull
 # request (checkout-ref) and every package it restores.
-#   run-tests             contents: read, packages: read. Checks out, restores, builds and tests.
+#   run-tests             contents: read. Checks out, restores, builds and tests.
 #   publish-test-results  checks: write, contents: read, pull-requests: write. Downloads this
 #                         call's TRX files and publishes them; it never checks out or runs code.
 # A pull request from a fork is refused in run-tests before the checkout (see the first step).
 #
-# A CALLER MUST GRANT checks: write, contents: read, packages: read AND pull-requests: write, or have no
+# A CALLER MUST GRANT checks: write, contents: read AND pull-requests: write, or have no
 # permissions block at all. A reusable workflow's permissions are a REQUEST, capped by the caller's
 # job: anything a PARTIAL caller block leaves out becomes "none", and GitHub then refuses the whole
 # run at startup, before a single job begins. A caller with no block inherits the repository
@@ -172,21 +180,19 @@ jobs:
     # Read only. Never add a write scope here: see the comment above the workflow's permissions.
     permissions:
       contents: read
-      packages: read
     outputs:
       # Empty when no TRX was uploaded: publish-test-results is then skipped.
       results-artifact-id: ${{ steps.upload-results.outputs.artifact-id }}
 
     steps:
-      # The job's token reads the organization's internal packages, and any code the job runs can read
-      # the token. So the code of a pull request from a fork never runs here: the job fails before the
+      # This job holds the package token, and any code the job runs can read it. So the code of a pull request from a fork never runs here: the job fails before the
       # checkout, on every pull request event (pull_request_target included, whatever the caller checks
       # out). A deleted fork leaves head.repo empty, which is refused too.
       - name: Refuse a pull request from a fork
         if: ${{ startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name != github.repository }}
         shell: bash
         run: |
-          echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository, or ask a maintainer to, and open the pull request from there."
+          echo "::error::This job does not run the code of a pull request from a fork: it holds a token that reads the organization's internal packages. Push the branch to this repository, or ask a maintainer to, and open the pull request from there."
           exit 1
 
       # checkout-ref makes this job check out a pull request's own code in a pull_request_target
@@ -287,14 +293,13 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-nuget-
 
-      # The only step that gets the token in its environment, this job's own (contents: read,
-      # packages: read); the checkouts take it as their default input without persisting it. Build
+      # The only step that gets the package token in its environment. Build
       # and Test run package code (MSBuild targets, test adapters) and get none; they restore
       # nothing (--no-restore).
       - name: Install dependencies
         env:
           PROJECT_NAME: ${{ inputs.project-name }}
-          GITHUB_PACKAGE_TOKEN: ${{ github.token }}
+          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.PACKAGE-TOKEN-READONLY) || secrets.PACKAGE-TOKEN }}
         run: |
           if [ -z "$PROJECT_NAME" ]; then
             echo "Restoring all projects..."
