@@ -6,6 +6,7 @@ Welcome to our GitHub Templates repository! 🚀 This repository serves as a cen
 
 Currently, we provide the following templates:
 - **Issue Templates**: Standardized templates to help you report issues effectively.
+- **Pull Request Template**: The body of a new pull request in every repository that has no template of its own. The same text is in `.github-private`: change both together, and keep it free of anything internal, because this repository is public. `scripts/lib/pull-request-template.test.mjs` checks it.
 
 ## Reusable workflows
 
