@@ -23,10 +23,10 @@ on:
       GITHUB_PACKAGE_TOKEN:
         required: false
 
+# Read only: this job installs, tests and builds with the code of every dependency. The package is published
+# with GITHUB_PACKAGE_TOKEN, not with the job's own token.
 permissions:
-  checks: write
   contents: read
-  pull-requests: write
 
 jobs:
   run-tests:
@@ -34,10 +34,11 @@ jobs:
     env:
       # Same heap as ci_react_build.yml, so a release builds whenever its pull request built.
       NODE_OPTIONS: --max-old-space-size=4096
-      # Non-secret placeholders. Only "Publish packages" gets the token that can publish; every other step
-      # installs public packages or runs package code and gets none (EasyLife365/.github#221). npm and yarn v1
-      # expand ${NODE_AUTH_TOKEN} from the .npmrc setup-node writes on every command, and setup-node hands
-      # the value it sees to every later step, so it must see the placeholder.
+      # Non-secret placeholders. Only "Publish packages" has the token that can publish in its environment;
+      # the other steps install public packages or run package code (EasyLife365/.github#221). RESIDUAL: all
+      # steps share this job; a separate publish job is tracked in EasyLife365/.github-private#742.
+      # npm and yarn v1 expand ${NODE_AUTH_TOKEN} from the .npmrc setup-node writes on every command, and
+      # setup-node hands the value it sees to every later step, so it must see the placeholder.
       GITHUB_PACKAGE_TOKEN: no-package-token-in-this-step
       NODE_AUTH_TOKEN: no-package-token-in-this-step
 
@@ -46,6 +47,8 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
+          # No later step talks to the git remote, so no credential stays on disk next to package code.
+          persist-credentials: false
 
       - uses: EasyLife365/get-version-action@v1.2.2
         if: ${{ inputs.publish }}
@@ -169,13 +172,6 @@ jobs:
           npx concurrently -k -s first -n "SB,TEST" -c "magenta,blue" \
             "npx http-server storybook-static --port 6006 --silent" \
             "npx wait-on tcp:127.0.0.1:6006 && yarn test-coverage"
-
-      - uses: dorny/test-reporter@v3
-        if: always() && inputs.run-storybook
-        with:
-          name: Test Details                 
-          path: junit.xml                     
-          reporter: jest-junit
 
       # Which npm dist-tag a version is published under. The runner is Node 24 (npm 11): there a plain
       # `npm publish` of a version below the highest released one gets no implicit `latest` and is

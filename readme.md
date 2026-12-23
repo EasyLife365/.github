@@ -73,12 +73,16 @@ caller that passes it keeps starting. `release_nuget_packages.yml` publishes and
 The `ci_react_*` workflows and `ci_wcag_check.yml` use no package token for their checks, not even the job's
 own: the React library installs public packages only (EasyLife365/.github#221). A dependency from the private
 feed fails the install with an authentication error; a library that needs one takes the two-pass install of
-`spa_build.yml`. Their old secrets are declared, unused and optional too. Two more rules:
+`spa_build.yml`. In the four check workflows (build, unit tests, Storybook, WCAG) the old secrets are declared,
+unused and optional too. Two more rules:
 
 - **Results.** In `ci_react_unit_tests.yml` and `ci_react_storybook_tests.yml` a `publish-test-results` job
   publishes the results of all shards as one check (`Test Results`, `Storybook Test Results`). As above, only
-  that job holds `checks: write` and `pull-requests: write`, and it runs no code of the repository.
+  that job holds `checks: write` and `pull-requests: write`, and it runs no code of the repository. The check
+  is a report: a shard that stops before it writes its results is missing from it, and the run fails through
+  the test jobs.
 - **Publishing.** `ci_react_publish.yml` keeps its `GITHUB_PACKAGE_TOKEN`, and only its publish step reads it.
+  The job's own token holds `contents: read` only.
 
 ### Released versions keep calling
 

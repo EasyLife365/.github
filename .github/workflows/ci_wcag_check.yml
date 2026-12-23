@@ -17,7 +17,7 @@ on:
         default: ''
     secrets:
       GITHUB_PACKAGE_TOKEN:
-        description: 'Deprecated and unused: this job installs no package, and the shared script comes from a public repository. Still declared so a caller that passes it keeps starting; it goes in a later change (EasyLife365/.github#221). Do not pass it in a new caller.'
+        description: 'Deprecated and unused: this job installs no package, and the shared script comes from a public repository. Still declared so a caller that passes it keeps starting; a later change removes it. Do not pass it in a new caller.'
         required: false
       GITHUB_PACKAGE_TOKEN_READONLY:
         description: 'Deprecated and unused, like GITHUB_PACKAGE_TOKEN.'

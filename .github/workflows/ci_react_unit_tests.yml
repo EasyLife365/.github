@@ -31,22 +31,21 @@ on:
         default: false
     secrets:
       GITHUB_PACKAGE_TOKEN:
-        description: 'Deprecated and unused: these jobs install public packages only (see the comment above permissions). Still declared so a caller that passes it keeps starting; it goes in a later change (EasyLife365/.github#221). Do not pass it in a new caller.'
+        description: 'Deprecated and unused: these jobs install public packages only (see the comment above permissions). Still declared so a caller that passes it keeps starting; a later change removes it. Do not pass it in a new caller.'
         required: false
       GITHUB_PACKAGE_TOKEN_READONLY:
         description: 'Deprecated and unused, like GITHUB_PACKAGE_TOKEN.'
         required: false
 
 # NO PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#221). The libraries that call this
-# workflow install public packages only, so no job gets a token for the private feed, not even its own:
-# it holds contents: read and nothing else. A dependency from the private feed fails the install with an
-# authentication error. A library that needs one takes the two-pass install of spa_build.yml and
-# packages: read; never put a token next to a step that runs package code.
+# workflow install public packages only, so no job gets a token for the private feed, not even its own. The
+# jobs that install and test hold contents: read and nothing else. A dependency from the private feed
+# fails the install with an authentication error. A library that needs one takes the two-pass install of
+# spa_build.yml and packages: read; never put a token next to a step that runs package code.
 #
-# The jobs that install and test hold no write scope either: publish-test-results holds checks: write and
-# pull-requests: write, and runs no code of the repository. A CALLER MUST GRANT checks: write, contents: read
-# AND pull-requests: write, or have no permissions block at all: GitHub refuses the whole run of a caller
-# whose block leaves one out.
+# publish-test-results holds checks: write and pull-requests: write, and runs no code of the repository.
+# A CALLER MUST GRANT checks: write, contents: read AND pull-requests: write, or have no permissions block
+# at all: GitHub refuses the whole run of a caller whose block leaves one out.
 permissions:
   contents: read
 
@@ -160,8 +159,10 @@ jobs:
         run: |
           if [ "$SHARD" = 1/1 ]; then npm test; else npm test -- --shard="$SHARD"; fi
 
-      # One artifact per shard. A re-run of the failed shards replaces only their files, so the check always
-      # counts every shard. Published by publish-test-results below.
+      # One artifact per shard, published by publish-test-results below. A re-run of the failed shards replaces
+      # their files and keeps the others. A shard that stops before it writes junit.xml is missing from the
+      # published check (on a re-run its older file stays), so that check is a report, not the gate: the run
+      # fails through the test jobs. The names are unique within one call: call this workflow once per run.
       - name: Upload the test results
         if: ${{ always() && hashFiles('junit.xml') != '' }}
         uses: actions/upload-artifact@v7.0.2
