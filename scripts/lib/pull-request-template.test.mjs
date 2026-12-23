@@ -1,5 +1,6 @@
 // The template GitHub puts in every new pull request. Left unchanged it must not pass the issue link
-// check, and it must not show anything internal: this repository is public.
+// check, and it must not show anything internal: this repository is public. The list of internal names
+// below catches the usual ones only; never add a real tenant or customer name to it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -47,6 +48,6 @@ test('the review loop finds its placeholder exactly once, under its heading', ()
 });
 
 test('the template shows nothing internal and no link that breaks in another repository', () => {
-  assert.doesNotMatch(template, /github-private|EasyLife365-|Operations#|key ?vault|sharepoint|\.ps1|\.js\b/i);
+  assert.doesNotMatch(template, /github-private|EasyLife365-|Operations#|key ?vault|vault\.azure|onmicrosoft|sharepoint|enforce|\.(ps1|[cm]?js|sh)\b/i);
   assert.doesNotMatch(template, /\]\((?!https:\/\/)/);
 });

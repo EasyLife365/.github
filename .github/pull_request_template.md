@@ -10,7 +10,7 @@
 
 ## Issue Reference
 
-> **Required.** Keep one line, delete the others, and put the issue number after the `#` (`owner/repository#number` for an issue in another repository).
+> **Required.** Keep one line, delete the others, and put the issue number after the `#`. For an issue in another repository, also put `owner/repository` before the `#`.
 
 - Closes #<!-- issue number -->
 - Fixes #<!-- issue number -->
@@ -43,7 +43,7 @@ _Filled in when the review loop closes._
 
 ## Test
 
-> Add the test artifacts if there are any (screenshots, recordings, a test plan or a shared folder). Screenshots never show real customer data and are never committed to this repository. Then the tests added or updated, and the results: a link to the CI run, or the local commands and their counts.
+> Add the test artifacts if there are any (screenshots, recordings, a test plan or a shared folder). Take screenshots and recordings with test accounts only, hide the signed-in account, and never commit them to this repository. Then the tests added or updated, and the results: a link to the CI run, or the local commands and their counts.
 
 **Test artifacts:** <!-- link, or "none" -->
 
@@ -80,7 +80,7 @@ If AI-assisted, the reviewer confirms:
 
 ## Breaking change
 
-> Fill in only if this change is breaking: consumers cannot move to the new version without extra work. Apply the `breaking` label. A second human approver is required, and the approver confirms it here.
+> Fill in only if this change is breaking: it disrupts expected behaviour, or consumers need non-trivial refactoring to move to it, not only a fix for compile errors. Apply the `breaking` label. A second human approver is required: name them below, and the first approver confirms before the merge that they have approved.
 
 - Epic or migration issue: <!-- link, listing every affected repository, library and product with one named owner -->
 - Migration plan and transition period: <!-- how old and new behaviour both work until every consumer has moved -->
@@ -100,7 +100,7 @@ If AI-assisted, the reviewer confirms:
 
 ## Go-live questions
 
-> A new feature or product is not released until its pre-go-live questions are answered by the Feature Owner. Link the issue or epic that carries the questions, or write "not a new feature".
+> A new feature or product is not released until its pre-go-live questions are answered by the Feature Owner. Ask the Feature Owner if you do not know them. Link the issue or epic that carries the questions, or write "not a new feature".
 
 <!-- link -->
 
