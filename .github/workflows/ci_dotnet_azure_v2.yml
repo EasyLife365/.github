@@ -1,0 +1,635 @@
+name: Dotnet Build & Test (Azure)
+
+# WHY _v2: a released tag or a hotfix branch keeps calling ci_dotnet_azure.yml at @main with the permissions its
+# caller file granted on the day it was tagged. So never add a permission to a workflow file that
+# callers already use: GitHub would refuse those runs at startup, a deployment or a rollback included
+# (EasyLife365/.github#224). When this workflow needs one more permission, add ci_dotnet_azure_v3.yml. A security
+# fix goes into every version of the file.
+
+# Split out of ci_dotnet.yml so that workflow could drop id-token: write entirely and safely
+# accept a caller-supplied checkout-ref for Dependabot/Renovate PRs (see EasyLife365/.github-
+# private#158). id-token: write cannot be made conditional on an input -- a reusable workflow's
+# permissions are requested once, statically, for the whole file -- so a single file offering
+# both "run against untrusted checkout-ref content" and "sign in to Azure via OIDC" would expose
+# an OIDC-minting credential to whatever code runs once checkout-ref makes that untrusted content
+# real. This file keeps the Azure capability and NEVER accepts checkout-ref: it is for a caller's
+# ordinary push/pull_request path only, exactly as ci_dotnet.yml behaved before that split. A
+# caller that needs both -- Azure-backed tests on its normal PR path, and Dependabot/Renovate
+# support on the bot path -- calls this file for the former and ci_dotnet_v2.yml for the latter, as
+# two separate jobs gated by actor, the same way a single job would gate between pull_request and
+# pull_request_target.
+
+on:
+  workflow_call:
+
+    inputs:
+      skip:
+        description: 'Skip the whole job. The job still reports under its usual name as skipped, which counts as passing for a required check, and bills nothing. A caller sets it from a changed-paths job on a pull request that cannot affect this job; the merge queue should leave it false.'
+        required: false
+        type: boolean
+        default: false
+
+      lane:
+        description: 'Name of a test lane, for a caller that calls this workflow more than once in one run, each call with its own test filter. It goes into the test-results artifact, the summary title and the published check, so the calls do not overwrite each other. Letters, digits and hyphens, written as a literal in the caller. Leave empty for a single call: every name stays as before. The job name is always run-tests, so the checks of the calls differ by the calling jobs'' own names.'
+        required: false
+        type: string
+        default: ''
+
+      dotnet-version:
+        required: false
+        type: string
+        default: '9.x'
+
+      use-azurite:
+        required: false
+        type: boolean
+        default: false
+
+      add-function-core-tools:
+        required: false
+        type: boolean
+        default: false
+
+      project-name:
+        required: false
+        type: string
+
+      build-properties:
+        description: 'Extra MSBuild properties appended to the build invocation verbatim, e.g. "/p:DefineConstants=SOME_FLAG". Multiple properties are space-separated tokens (e.g. "/p:A=1 /p:B=2"), not one value with embedded spaces -- the string is word-split unquoted. For a caller that needs different compile-time behavior per trigger (e.g. a live-mode build only on push to main, a mock-mode build otherwise) -- compute the right value at the call site and pass it here rather than adding trigger-specific logic to this file. Must stay a hardcoded or event-metadata-derived literal in the caller''s own trusted workflow YAML, the same way test-filter/test-filter-query/ignore-exit-code must -- never derived from PR title/body/branch/label text, since an MSBuild property can run arbitrary build-time code (e.g. CustomBeforeMicrosoftCommonTargets) independent of any shell-quoting concern. Leave empty for none.'
+        required: false
+        type: string
+        default: ''
+
+      test-filter:
+        required: false
+        type: string
+        default: ''
+
+      allow-zero-tests:
+        description: 'Treat zero discovered/matched tests as warning instead of failure'
+        required: false
+        type: boolean
+        default: false
+
+      use-mtp-logging:
+        description: 'Use MTP-native --report-trx instead of --logger trx (required for xunit v3 / .NET 10+)'
+        required: false
+        type: boolean
+        default: false
+
+      xunit-native-trx:
+        description: '--report-xunit-trx instead of --report-trx/--logger trx: xunit v3''s OWN TRX reporter. Needed when a project has no Microsoft.Testing.Extensions.TrxReport package -- that package is what --report-trx (use-mtp-logging) requires, and without it dotnet test rejects the option and reports "Zero tests ran" (exit code 5), which looks like a passing run with nothing in it rather than the wrong flag. Takes precedence over use-mtp-logging when both are true.'
+        required: false
+        type: boolean
+        default: false
+
+      test-filter-query:
+        description: 'Microsoft.Testing.Platform native query syntax, e.g. "/*/*Unit*/*/*". A project on xunit v3 / MTP selects tests this way, not with the classic VSTest --filter expression test-filter passes -- the two are different syntaxes for different runners, not two spellings of the same thing. Applied in addition to test-filter when both are set.'
+        required: false
+        type: string
+        default: ''
+
+      ignore-exit-code:
+        description: 'Passed as --ignore-exit-code <value> to dotnet test, e.g. 8 -- the code Microsoft.Testing.Platform returns when a project has zero tests matching a filter. Set this when that is expected for some projects in the solution (an integration-only project excluded by a unit-test filter) rather than a failure to catch.'
+        required: false
+        type: string
+        default: ''
+
+      timeout-minutes:
+        description: 'Job timeout in minutes. The default leaves headroom over the slowest P95 run time measured across the calling repositories over 30 days: about 10 minutes for a unit lane, about 5 for an integration lane (EasyLife365/.github#124). Raise it for a lane that is legitimately slower; a hung run then fails instead of holding the runner, and any non-cancelling concurrency group, for six hours.'
+        required: false
+        type: number
+        default: 30
+
+      free-disk-space:
+        description: 'Deletes unused preinstalled toolsets (Android SDK, GHC, Boost, Swift, the CodeQL cache) in the background while restore and build proceed, freeing roughly 20 GB. For a solution whose Release output does not fit in the runner''s ~13 GB free by default.'
+        required: false
+        type: boolean
+        default: false
+
+      use-test-logger:
+        description: 'Attach test logger arguments (disable for MTP setups that fail when logger args are present)'
+        required: false
+        type: boolean
+        default: true
+
+      run-tests:
+        description: 'Whether to run tests (set to false to only build)'
+        required: false
+        type: boolean
+        default: true
+
+      upload-artifacts:
+        description: 'Whether to upload build artifacts'
+        required: false
+        type: boolean
+        default: false
+
+      artifacts-path:
+        description: 'Path to publish artifacts (relative to repo root, e.g. ./published)'
+        required: false
+        type: string
+        default: './published'
+
+      artifact-name:
+        description: 'Name of the artifact to upload (optional)'
+        required: false
+        type: string
+        default: ''
+
+      artifact-retention-days:
+        description: 'Number of days to retain artifacts'
+        required: false
+        type: number
+        default: 15
+
+      azure-login:
+        description: 'Sign in to Azure with OIDC before the test step, so fixtures can resolve @Microsoft.KeyVault(SecretUri=...) references out of their configuration. Identity comes from the CI_AADAPPID / TENANTID / SUBSCRIPTIONID variables unless overridden by the inputs below.'
+        required: false
+        type: boolean
+        default: false
+
+      azure-client-id:
+        description: 'Override for the Entra application (client) id. Leave empty to use the CI_AADAPPID variable, which resolves against the CALLING repository and so can be set once at organization scope.'
+        required: false
+        type: string
+        default: ''
+
+      azure-tenant-id:
+        description: 'Override for the Entra tenant id. Leave empty to use the TENANTID variable.'
+        required: false
+        type: string
+        default: ''
+
+      azure-subscription-id:
+        description: 'Optional. Override for the Azure subscription id. Leave empty to use the SUBSCRIPTIONID variable, or leave both empty: Key Vault data-plane calls are not subscription-scoped, and the sign-in then runs with allow-no-subscriptions.'
+        required: false
+        type: string
+        default: ''
+
+
+# PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#219). The private EL.* packages are
+# internal, so run-tests restores them with its own token and packages: read; no package token
+# comes from the caller. Publishing the test results is a job of its own, as in ci_dotnet_v2.yml (see
+# its comment): run-tests holds no checks: write and no pull-requests: write, and
+# publish-test-results never checks out or runs code. A pull request from a fork is refused in
+# run-tests before the checkout.
+#
+# A CALLER MUST GRANT checks: write, contents: read, id-token: write, packages: read AND
+# pull-requests: write, or have no permissions block at all -- see ci_dotnet_v2.yml's own comment for
+# why a partial block is worse than none. id-token: write lives ONLY in this file, never in
+# ci_dotnet_v2.yml, specifically so that file can safely accept checkout-ref (real Dependabot/Renovate
+# PR content) without an OIDC-minting credential being present for whatever code that content
+# brings with it. Never add checkout-ref support to this file.
+permissions: {}
+
+jobs:
+  run-tests:
+    # A literal on purpose: a job skipped by its if posts its name unevaluated, so an expression here
+    # breaks a required "<caller job> / run-tests" on every skipped call (#210). Lanes stay apart
+    # through the caller job's own name.
+    name: run-tests
+    if: ${{ !inputs.skip }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # Pinned, not ubuntu-latest: that label moved to 26.04, and packages.microsoft.com has no
+    # azure-functions-core-tools-4 for it (apt: "Unable to locate package"), which breaks the
+    # Core Tools install below. Move back to ubuntu-latest once Microsoft publishes it for 26.04.
+    runs-on: ubuntu-24.04
+    # No write scope besides id-token for the Azure sign-in: see the comment above permissions.
+    permissions:
+      contents: read
+      id-token: write
+      packages: read
+    outputs:
+      # Empty when no TRX was uploaded: publish-test-results is then skipped.
+      results-artifact-id: ${{ steps.upload-results.outputs.artifact-id }}
+
+    steps:
+      # The job's token reads the organization's internal packages, and any code the job runs can read
+      # the token. So the code of a pull request from a fork never runs here: the job fails before the
+      # checkout, on every pull request event (pull_request_target included, whatever the caller checks
+      # out). A deleted fork leaves head.repo empty, which is refused too.
+      - name: Refuse a pull request from a fork
+        if: ${{ startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name != github.repository }}
+        shell: bash
+        run: |
+          echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository, or ask a maintainer to, and open the pull request from there."
+          exit 1
+
+      # The lane goes into names and into the summary title, which test-summary.mjs prints at the
+      # start of a log line, where "::" would start a workflow command: so hold it to what the input
+      # description says. The value is not echoed, and the always() steps below that use it do not
+      # run when this check failed.
+      - name: Check the lane name
+        id: lane-check
+        if: ${{ inputs.lane != '' }}
+        shell: bash
+        env:
+          LANE: ${{ inputs.lane }}
+        run: |
+          if [[ ! "$LANE" =~ ^[A-Za-z0-9-]+$ ]]; then
+            echo "::error::The lane input accepts only letters, digits and hyphens."
+            exit 1
+          fi
+
+      # github.job is this file's job id in every call, so the lane alone keeps two calls' names
+      # apart, and only when the caller sets it, so the name also gets a random part and two uploads
+      # never clash; publish-test-results downloads by id. Runs after the lane check, which stops the
+      # job on a bad lane.
+      - name: Name the test results
+        id: results-name
+        shell: bash
+        env:
+          LANE: ${{ inputs.lane }}
+        run: echo "name=test-results-${GITHUB_JOB}${LANE:+-$LANE}-${GITHUB_RUN_ATTEMPT}-$(openssl rand -hex 4)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      # Runs detached so restore and build proceed while it works. Ported from EasyLife365-
+      # Collaboration's repository-local job, which needed this because the Release output of a
+      # 42-project solution (~7.8 GB) does not fit in the runner's ~13 GB free by default -- see
+      # EasyLife365/.github#100.
+      - name: Free disk space (background)
+        if: ${{ inputs.free-disk-space }}
+        run: |
+          df -h / | tail -1
+          sudo setsid nohup bash -c 'rm -rf /usr/local/lib/android /opt/ghc /usr/local/share/boost /usr/share/swift /opt/hostedtoolcache/CodeQL /usr/local/.ghcup; docker image prune -af' > /dev/null 2>&1 &
+
+      # The dotnet download CDN fails transiently (HTTP 409); retry once before failing the job.
+      - name: Setup .NET
+        id: setup-dotnet
+        continue-on-error: true
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+
+      - name: Setup .NET (retry)
+        if: steps.setup-dotnet.outcome == 'failure'
+        run: sleep 30
+
+      - name: Setup .NET (retry)
+        if: steps.setup-dotnet.outcome == 'failure'
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
+      # The only step that gets the token in its environment, this job's own; the checkout takes it
+      # as its default input without persisting it. Build and Test run package code (MSBuild
+      # targets, test adapters) and get none; they restore nothing (--no-restore).
+      - name: Install dependencies
+        env:
+          PROJECT_NAME: ${{ inputs.project-name }}
+          GITHUB_PACKAGE_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$PROJECT_NAME" ]; then
+            echo "Restoring all projects..."
+            dotnet restore
+          else
+            echo "Restoring project: $PROJECT_NAME"
+            dotnet restore "$PROJECT_NAME"
+          fi
+
+      - name: Build
+        env:
+          # GitHub Actions substitutes ${{ }} into the script text before bash ever parses it, so
+          # quoting the substitution itself (e.g. BUILD_PROPERTIES="${{ inputs.build-properties }}")
+          # does not make it shell-safe -- a value containing an unescaped `"` breaks out of that
+          # assignment regardless. Routing through env: makes the runtime, not text substitution,
+          # responsible for getting the value into the shell.
+          BUILD_PROPERTIES: ${{ inputs.build-properties }}
+          PROJECT_NAME: ${{ inputs.project-name }}
+        run: |
+          if [ -z "$PROJECT_NAME" ]; then
+            echo "Building all projects..."
+            # $BUILD_PROPERTIES is deliberately unquoted: may hold multiple space-separated
+            # MSBuild properties (e.g. "-p:A=1 -p:B=2") that must become separate dotnet
+            # arguments, not one glued-together string.
+            # shellcheck disable=SC2086
+            dotnet build --configuration Release --no-restore $BUILD_PROPERTIES
+          else
+            echo "Building project: $PROJECT_NAME"
+            # $BUILD_PROPERTIES deliberately unquoted, see above.
+            # shellcheck disable=SC2086
+            dotnet build "$PROJECT_NAME" --configuration Release --no-restore $BUILD_PROPERTIES
+          fi
+
+      - name: Publish
+        if: ${{ inputs.upload-artifacts }}
+        env:
+          PROJECT_NAME: ${{ inputs.project-name }}
+          ARTIFACTS_PATH: ${{ inputs.artifacts-path }}
+        run: |
+          if [ -z "$PROJECT_NAME" ]; then
+            echo "::error::project-name is required when upload-artifacts is true."
+            exit 1
+          fi
+          echo "Publishing project: $PROJECT_NAME"
+          dotnet publish "$PROJECT_NAME" --configuration Release --no-build --output "$ARTIFACTS_PATH"
+
+      - name: Setup Node.js environment
+        if: ${{ inputs.use-azurite && inputs.run-tests }}
+        uses: actions/setup-node@v7
+
+      # apt, not npm: the npm registry install 401s on any caller whose own setup (a prior
+      # actions/setup-node with registry-url, or an .npmrc committed for its own package
+      # installs) has pointed npm's default registry at GitHub Packages instead of npmjs.org --
+      # azure-functions-core-tools was never published there. Confirmed happening for real on
+      # EasyLife365-Notification since 2026-08-27; confirmed NOT reproducing on every caller (the
+      # plain npm install still succeeds where nothing has touched the npm registry config), which
+      # is exactly why it looked fine here for a while. apt has no such dependency on the calling
+      # job's own npm state, so this is a strict improvement rather than a caller-specific carve-out.
+      - name: Install Azure Functions Core Tools
+        if: ${{ inputs.add-function-core-tools && inputs.run-tests }}
+        run: |
+          if ! grep -rqs "packages.microsoft.com" /etc/apt/sources.list.d/; then
+            curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor | sudo tee /etc/apt/trusted.gpg.d/microsoft.gpg > /dev/null
+            echo "deb [arch=amd64] https://packages.microsoft.com/repos/microsoft-ubuntu-$(lsb_release -cs)-prod $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/microsoft-prod.list > /dev/null
+          fi
+          sudo apt-get update
+          sudo apt-get install -y azure-functions-core-tools-4
+          func --version
+
+      # No package token: Azurite comes from npmjs.org, and npm install -g runs its install scripts.
+      # A global install also ignores the repository's .npmrc, so nothing here expands
+      # ${GITHUB_PACKAGE_TOKEN}.
+      - name: Install Azurite
+        if: ${{ inputs.use-azurite && inputs.run-tests }}
+        run: npm install -g azurite
+
+      - name: Run Azurite in Background
+        if: ${{ inputs.use-azurite && inputs.run-tests }}
+        shell: bash
+        run: azurite --skipApiVersionCheck &
+
+      - name: Check Azure sign-in inputs
+        if: ${{ inputs.azure-login && inputs.run-tests }}
+        shell: bash
+        env:
+          AZURE_CLIENT_ID: ${{ inputs.azure-client-id || vars.CI_AADAPPID }}
+          AZURE_TENANT_ID: ${{ inputs.azure-tenant-id || vars.TENANTID }}
+          AZURE_SUBSCRIPTION_ID: ${{ inputs.azure-subscription-id || vars.SUBSCRIPTIONID }}
+        run: |
+          missing=""
+          if [ -z "$AZURE_CLIENT_ID" ]; then missing="$missing CI_AADAPPID"; fi
+          if [ -z "$AZURE_TENANT_ID" ]; then missing="$missing TENANTID"; fi
+          if [ -n "$missing" ]; then
+            echo "::error::azure-login is true but these are empty:$missing."
+            echo "::error::Set them once as ORGANIZATION variables and scope them to this repository."
+            echo "::error::A variable scoped to a GitHub environment does not resolve here: the test job"
+            echo "::error::deliberately joins no environment, so that pull requests are not gated by"
+            echo "::error::deployment protection rules. Organization or repository scope, not environment."
+            exit 1
+          fi
+          if [ -z "$AZURE_SUBSCRIPTION_ID" ]; then
+            echo "No subscription id configured; signing in with allow-no-subscriptions."
+            echo "That is expected: Key Vault data-plane calls are not subscription-scoped, and"
+            echo "the Key Vault roles carry only dataActions, so this principal may see none."
+          fi
+
+      - name: Azure login
+        if: ${{ inputs.azure-login && inputs.run-tests }}
+        uses: azure/login@v3
+        with:
+          # vars resolves against the CALLING repository, so one organization variable
+          # serves every caller and no identity is repeated per repository.
+          client-id: ${{ inputs.azure-client-id || vars.CI_AADAPPID }}
+          tenant-id: ${{ inputs.azure-tenant-id || vars.TENANTID }}
+          subscription-id: ${{ inputs.azure-subscription-id || vars.SUBSCRIPTIONID }}
+          # Without this, az login fails when the principal can enumerate no subscription --
+          # which is the normal case here, since the Key Vault roles grant dataActions only.
+          allow-no-subscriptions: ${{ (inputs.azure-subscription-id || vars.SUBSCRIPTIONID) == '' }}
+
+      # --configuration Release and $BUILD_PROPERTIES on both dotnet test invocations below: dotnet
+      # test defaults to Debug when no configuration is given, a different output directory
+      # (bin/Debug/ vs bin/Release/) than the Build step above just populated -- confirmed for real
+      # (a second "Build started", compiling with /define:...DEBUG..., inside what looked like a
+      # --no-restore test run) that omitting these silently rebuilds from scratch in Debug, in
+      # every caller, discarding whatever the Build step just produced. Harmless for a caller with
+      # no configuration-conditional code, but it would have silently defeated the one caller
+      # build-properties exists for: a build-properties value set only for a specific trigger would
+      # never reach the copy of the code actually under test.
+      - name: Test
+        if: ${{ inputs.run-tests }}
+        env:
+          # Routed through env: rather than hoisted with VAR="${{ inputs.x }}" -- that quoting does
+          # not make the substitution shell-safe, since GitHub Actions splices the value into the
+          # script text before bash parses it. Reachable only by a caller's own workflow YAML
+          # (test-filter/test-filter-query/ignore-exit-code are with:-supplied literals, never PR
+          # content), but worth closing since a caller-side mistake or a future less-trusted caller
+          # shouldn't depend on this file's own hoisting for safety.
+          TEST_FILTER: ${{ inputs.test-filter }}
+          FILTER_QUERY: ${{ inputs.test-filter-query }}
+          IGNORE_EXIT_CODE: ${{ inputs.ignore-exit-code }}
+          BUILD_PROPERTIES: ${{ inputs.build-properties }}
+          PROJECT_NAME: ${{ inputs.project-name }}
+        run: |
+          ALLOW_ZERO_TESTS="${{ inputs.allow-zero-tests }}"
+          FILTER_ARGS=()
+          IGNORE_EXIT_CODE_ARGS=()
+          FAILED=0
+
+          is_zero_test_output() {
+            local output="$1"
+            echo "$output" | grep -Eiq "Zero tests ran|No test matches the given testcase filter|No test is available in|No tests were found"
+          }
+
+          if [ "${{ inputs.use-test-logger }}" = "true" ]; then
+            if [ "${{ inputs.xunit-native-trx }}" = "true" ]; then
+              LOGGER_ARGS=(--report-xunit-trx --results-directory ./TestResults)
+            elif [ "${{ inputs.use-mtp-logging }}" = "true" ]; then
+              LOGGER_ARGS=(--report-trx --results-directory ./TestResults)
+            else
+              LOGGER_ARGS=(--logger trx --results-directory ./TestResults)
+            fi
+          else
+            LOGGER_ARGS=(--results-directory ./TestResults)
+          fi
+
+          # test-filter-query (MTP's own query syntax) and test-filter (classic VSTest) select
+          # tests in unrelated ways, not two spellings of the same flag -- both can be set at once
+          # for a caller mixing runner generations across projects.
+          if [ -n "$FILTER_QUERY" ]; then
+            echo "Using filter query: $FILTER_QUERY"
+            FILTER_ARGS+=(--filter-query "$FILTER_QUERY")
+          fi
+          if [ -n "$TEST_FILTER" ]; then
+            echo "Using test filter: $TEST_FILTER"
+            FILTER_ARGS+=(--filter "$TEST_FILTER")
+          fi
+          if [ -z "$FILTER_QUERY" ] && [ -z "$TEST_FILTER" ]; then
+            echo "No test filter provided. Running all tests."
+          fi
+
+          if [ -n "$IGNORE_EXIT_CODE" ]; then
+            IGNORE_EXIT_CODE_ARGS=(--ignore-exit-code "$IGNORE_EXIT_CODE")
+          fi
+
+          set +e
+          if [ -z "$PROJECT_NAME" ]; then
+            # --no-build below relies on the Build step's bare `dotnet build` (no project-name)
+            # having already built every project this discovers -- true for every caller checked
+            # today (one solution/*.sln[x] at repo root covering every *test*.csproj), but not a
+            # guarantee this workflow enforces. A caller with a test project outside its main
+            # solution would need to fix that, not disable --no-build.
+            echo "Discovering test projects..."
+            mapfile -t TEST_PROJECTS < <(find . -iname "*test*.csproj" | sort)
+
+            if [ ${#TEST_PROJECTS[@]} -eq 0 ]; then
+              echo "::error::No test projects found."
+              exit 1
+            fi
+
+            echo "Found ${#TEST_PROJECTS[@]} test project(s):"
+            printf '  %s\n' "${TEST_PROJECTS[@]}"
+            echo ""
+
+            for PROJECT in "${TEST_PROJECTS[@]}"; do
+              echo "::group::Testing $PROJECT"
+              # tee, rather than output=$(...) echoed afterwards. Capturing the whole run means no
+              # live output, and it arrives as one undifferentiated block that
+              # `gh run view --log-failed` then returns in full, setup noise included. PIPESTATUS
+              # keeps dotnet's exit code rather than tee's.
+              LOG=$(mktemp)
+              # $BUILD_PROPERTIES deliberately unquoted, see the Build step above.
+              # shellcheck disable=SC2086
+              # --no-build: Release now matches between Build and this step (see the comment
+              # above), so re-evaluating here is a pure waste, not a correctness need.
+              dotnet test "$PROJECT" --configuration Release --no-build --no-restore --verbosity normal "${LOGGER_ARGS[@]}" "${FILTER_ARGS[@]}" "${IGNORE_EXIT_CODE_ARGS[@]}" $BUILD_PROPERTIES 2>&1 | tee "$LOG"
+              exit_code=${PIPESTATUS[0]}
+              output=$(cat "$LOG")
+              rm -f "$LOG"
+              echo "::endgroup::"
+              if [ "$exit_code" -ne 0 ]; then
+                if [ "$ALLOW_ZERO_TESTS" = "true" ] && is_zero_test_output "$output"; then
+                  echo "::warning::Zero tests ran for $PROJECT; continuing."
+                else
+                  echo "::warning::Tests failed in $PROJECT"
+                  FAILED=1
+                fi
+              fi
+              echo ""
+            done
+
+            if [ $FAILED -ne 0 ]; then
+              echo "::error::One or more test projects failed."
+              exit 1
+            fi
+          else
+            echo "::group::Testing $PROJECT_NAME"
+            LOG=$(mktemp)
+            # $BUILD_PROPERTIES deliberately unquoted, see the Build step above.
+            # shellcheck disable=SC2086
+            # --no-build: Build and Test target the identical project here, both at Release, so
+            # re-evaluating is a pure waste, not a correctness need.
+            dotnet test "$PROJECT_NAME" --configuration Release --no-build --no-restore --verbosity normal "${LOGGER_ARGS[@]}" "${FILTER_ARGS[@]}" "${IGNORE_EXIT_CODE_ARGS[@]}" $BUILD_PROPERTIES 2>&1 | tee "$LOG"
+            exit_code=${PIPESTATUS[0]}
+            output=$(cat "$LOG")
+            rm -f "$LOG"
+            echo "::endgroup::"
+            if [ "$exit_code" -ne 0 ]; then
+              if [ "$ALLOW_ZERO_TESTS" = "true" ] && is_zero_test_output "$output"; then
+                echo "::warning::Zero tests ran for $PROJECT_NAME; continuing."
+              else
+                echo "::error::Tests failed in $PROJECT_NAME"
+                exit 1
+              fi
+            fi
+          fi
+          set -e
+
+      # Runs even when the tests failed -- especially then. Without this the run page says nothing
+      # at all about which test failed, and the only route to the answer is opening the log and
+      # scrolling past restore, build and setup.
+      - name: Checkout shared test summary script
+        if: ${{ always() && inputs.run-tests && steps.lane-check.outcome != 'failure' }}
+        uses: actions/checkout@v7
+        with:
+          repository: EasyLife365/.github
+          ref: main
+          path: .shared-github
+          # No token input: checkout's default, this job's github.token (read only), reads this
+          # public repository; persist-credentials: false keeps it off the disk.
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/test-summary.mjs
+
+      - name: Summarise test results
+        if: ${{ always() && inputs.run-tests && steps.lane-check.outcome != 'failure' }}
+        shell: bash
+        env:
+          TITLE: ${{ format('{0}{1}', inputs.project-name != '' && inputs.project-name || github.event.repository.name, inputs.lane != '' && format(' ({0})', inputs.lane) || '') }}
+        run: |
+          node .shared-github/scripts/test-summary.mjs ./TestResults --title "$TITLE"
+
+      # Keep the TRX. It is what makes two runs comparable -- which tests were executed then and
+      # are not now -- and after the run the logs alone cannot answer that.
+      - name: Upload test results
+        id: upload-results
+        if: ${{ always() && inputs.run-tests && steps.lane-check.outcome != 'failure' }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ steps.results-name.outputs.name }}
+          path: TestResults/*.trx
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Upload artifacts
+        if: ${{ inputs.upload-artifacts }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ inputs.artifact-name != '' && inputs.artifact-name || github.event.repository.name }}
+          path: ${{ inputs.artifacts-path }}
+          retention-days: ${{ inputs.artifact-retention-days }}
+          include-hidden-files: true
+
+  # Publishes the TRX files of run-tests as a check and a pull request comment, with the write scopes
+  # run-tests does not hold. It never checks out the repository and runs no code of it: it downloads
+  # this call's artifact and the action parses the TRX files, nothing else. Runs after a failed test
+  # run too, and the run still fails through run-tests. Skipped when the lane check failed: no name
+  # was set then.
+  publish-test-results:
+    # A literal: a skipped job posts its name unevaluated (#210).
+    name: publish-test-results
+    needs: run-tests
+    if: ${{ !cancelled() && inputs.run-tests && needs.run-tests.outputs.results-artifact-id != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      checks: write
+      contents: read
+      pull-requests: write
+
+    steps:
+      # By id, not by name: the id is unique in the run, and it is set only when a TRX was uploaded.
+      # Pinned to a commit: this job holds write scopes.
+      - name: Download the test results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.run-tests.outputs.results-artifact-id }}
+          path: TestResults
+          # Files straight into TestResults, never a folder per artifact; the glob below copes with both.
+          merge-multiple: true
+
+      # Deliberately not gated on use-test-logger. That input turns off *logger arguments* for MTP
+      # runners that reject them; those runners still write TRX, and gating the publish on it left
+      # repositories that set it false -- Mail's live suite among them -- with no check run at all.
+      - name: Publish test results
+        uses: EnricoMi/publish-unit-test-result-action@da5b7be67623cd59bbbd1a0ce4f022050a55605f # v2.26.0
+        continue-on-error: true
+        with:
+          files: |
+            TestResults/**/*.trx
+          action_fail: false
+          check_name: ${{ inputs.lane != '' && format('Test Results ({0})', inputs.lane) || 'Test Results' }}
