@@ -69,7 +69,16 @@ the caller's job, and a scope a partial block leaves out makes GitHub refuse the
 The `_v2` files declare no package token secret, so a caller that passes one does not start.
 `security_gate.yml` and `dependabot_pin_indirect.yml` still declare theirs, unused and optional, so a
 caller that passes it keeps starting. `release_nuget_packages.yml` publishes and keeps its `PACKAGE-TOKEN`.
-The `ci_react_*` workflows still take their package token from the caller.
+
+The `ci_react_*` workflows and `ci_wcag_check.yml` use no package token for their checks, not even the job's
+own: the React library installs public packages only (EasyLife365/.github#221). A dependency from the private
+feed fails the install with an authentication error; a library that needs one takes the two-pass install of
+`spa_build.yml`. Their old secrets are declared, unused and optional too. Two more rules:
+
+- **Results.** In `ci_react_unit_tests.yml` and `ci_react_storybook_tests.yml` a `publish-test-results` job
+  publishes the results of all shards as one check (`Test Results`, `Storybook Test Results`). As above, only
+  that job holds `checks: write` and `pull-requests: write`, and it runs no code of the repository.
+- **Publishing.** `ci_react_publish.yml` keeps its `GITHUB_PACKAGE_TOKEN`, and only its publish step reads it.
 
 ### Released versions keep calling
 
@@ -363,14 +372,13 @@ default keeps the behaviour from before they existed, so a caller that sets none
 | `shards` | `ci_react_unit_tests.yml` | `'["1/1"]'` | One job per Vitest shard (`unit-tests (n/N)`); the final `unit-tests` job keeps the name of the required check and fails unless every shard passed |
 | `playwright-system-deps` | `ci_react_storybook_tests.yml` | `true` | `false` installs Chromium without `--with-deps`, so no apt mirror can stall a shard |
 | `storybook-build-once` | `ci_react_storybook_tests.yml` | `false` | `true` builds Storybook in one `build-storybook` job and every shard downloads that build; a failed build fails every shard, never skips it |
-| `dependency-cache` | the three above | `false` | `true` (Yarn only) restores `node_modules`, and Playwright's browsers in the Storybook job, before `yarn install --frozen-lockfile`, which then has nothing to do; it needs the `GITHUB_PACKAGE_TOKEN_READONLY` secret |
+| `dependency-cache` | the three above | `false` | `true` (Yarn only) restores `node_modules`, and Playwright's browsers in the Storybook job, before `yarn install --frozen-lockfile`, which then has nothing to do |
 
 **A restored `node_modules` is trusted, not checked.** `yarn install` verifies downloads against the
 hashes in `yarn.lock`; a restored folder skips that. Two rules follow:
 
-- **Every step runs with the read-only token.** With `dependency-cache`, the workflows use
-  `GITHUB_PACKAGE_TOKEN_READONLY` in every step and refuse to start without it, so code from the cache
-  never sits next to a token that can publish. Pass both secrets.
+- **No secret and no write scope next to it.** The jobs that restore the cache hold `contents: read` and no
+  package token, so code from the cache never sits next to a token that can write or publish.
 - **Only the default branch writes the entries.** The shared workflows never save a cache (#155). A
   pull request or merge-queue run can write only to its own ref's scope, which no other ref reads. A
   `pull_request_target` run shares the default branch's scope; GitHub gives it a read-only cache token

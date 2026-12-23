@@ -17,9 +17,10 @@ on:
         default: ''
     secrets:
       GITHUB_PACKAGE_TOKEN:
+        description: 'Deprecated and unused: this job installs no package, and the shared script comes from a public repository. Still declared so a caller that passes it keeps starting; it goes in a later change (EasyLife365/.github#221). Do not pass it in a new caller.'
         required: false
       GITHUB_PACKAGE_TOKEN_READONLY:
-        description: 'A read:packages-only token, used instead of GITHUB_PACKAGE_TOKEN whenever checkout-ref is set -- that path checks out real, unreviewed Dependabot/Renovate content earlier in this job, which should never share a job with a credential that can also publish. Optional: falls back to GITHUB_PACKAGE_TOKEN if not provided, so an existing caller with no readonly token configured keeps working exactly as before, just without this extra separation until it adds one.'
+        description: 'Deprecated and unused, like GITHUB_PACKAGE_TOKEN.'
         required: false
 
 permissions:
@@ -78,8 +79,7 @@ jobs:
       # Username for 'https://github.com'" -- confirmed live, this job broke for every caller the
       # moment persist-credentials: false was added here. Safe to leave persisted: this job's own
       # permissions are contents: read only (top of this file) -- no checks:write or pull-requests:write
-      # to forge, unlike ci_dotnet.yml/ci_react_unit_tests.yml/ci_react_storybook_tests.yml, where
-      # persist-credentials: false actually closes something.
+      # to forge, and no secret reaches it.
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.checkout-ref || github.sha }}
@@ -105,7 +105,6 @@ jobs:
           repository: EasyLife365/.github
           ref: main
           path: .shared-github
-          token: ${{ (inputs.checkout-ref != '' && secrets.GITHUB_PACKAGE_TOKEN_READONLY) || secrets.GITHUB_PACKAGE_TOKEN || github.token }}
           persist-credentials: false
           sparse-checkout: |
             scripts/check-wcag.mjs
