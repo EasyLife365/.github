@@ -35,7 +35,7 @@ on:
 # NO PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#221). The libraries that call this
 # workflow install public packages only, so no job gets a token for the private feed, not even its own:
 # it holds contents: read and nothing else. A dependency from the private feed fails the install with an
-# authentication error. A library that needs one takes the two-pass install of spa_build.yml and
+# authentication error. A library that needs one takes the two-pass install of spa_build_v2.yml and
 # packages: read; never put a token next to a step that runs package code.
 permissions:
   contents: read

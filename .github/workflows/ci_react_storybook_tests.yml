@@ -50,7 +50,7 @@ on:
 # workflow install public packages only, so no job gets a token for the private feed, not even its own. The
 # jobs that install and test hold contents: read and nothing else. A dependency from the private feed
 # fails the install with an authentication error. A library that needs one takes the two-pass install of
-# spa_build.yml and packages: read; never put a token next to a step that runs package code.
+# spa_build_v2.yml and packages: read; never put a token next to a step that runs package code.
 #
 # publish-test-results holds checks: write and pull-requests: write, and runs no code of the repository.
 # A CALLER MUST GRANT checks: write, contents: read AND pull-requests: write, or have no permissions block
