@@ -1,18 +1,19 @@
 name: Dotnet Build & Test (Azure)
 
 # WHY _v2: a released tag or a hotfix branch keeps calling ci_dotnet_azure.yml at @main with the permissions its
-# caller file granted on the day it was tagged. So a new permission is never requested under a name that
-# is already in use: GitHub would refuse those runs at startup, a deployment or a rollback included
-# (EasyLife365/.github#224). When this workflow needs one more permission, add ci_dotnet_azure_v3.yml.
+# caller file granted on the day it was tagged. So never add a permission to a workflow file that
+# callers already use: GitHub would refuse those runs at startup, a deployment or a rollback included
+# (EasyLife365/.github#224). When this workflow needs one more permission, add ci_dotnet_azure_v3.yml. A security
+# fix goes into every version of the file.
 
-# Split out of ci_dotnet_v2.yml so that workflow could drop id-token: write entirely and safely
+# Split out of ci_dotnet.yml so that workflow could drop id-token: write entirely and safely
 # accept a caller-supplied checkout-ref for Dependabot/Renovate PRs (see EasyLife365/.github-
 # private#158). id-token: write cannot be made conditional on an input -- a reusable workflow's
 # permissions are requested once, statically, for the whole file -- so a single file offering
 # both "run against untrusted checkout-ref content" and "sign in to Azure via OIDC" would expose
 # an OIDC-minting credential to whatever code runs once checkout-ref makes that untrusted content
 # real. This file keeps the Azure capability and NEVER accepts checkout-ref: it is for a caller's
-# ordinary push/pull_request path only, exactly as ci_dotnet_v2.yml behaved before that split. A
+# ordinary push/pull_request path only, exactly as ci_dotnet.yml behaved before that split. A
 # caller that needs both -- Azure-backed tests on its normal PR path, and Dependabot/Renovate
 # support on the bot path -- calls this file for the former and ci_dotnet_v2.yml for the latter, as
 # two separate jobs gated by actor, the same way a single job would gate between pull_request and

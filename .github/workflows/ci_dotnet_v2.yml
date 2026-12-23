@@ -1,9 +1,10 @@
 name: Dotnet Build & Test
 
 # WHY _v2: a released tag or a hotfix branch keeps calling ci_dotnet.yml at @main with the permissions its
-# caller file granted on the day it was tagged. So a new permission is never requested under a name that
-# is already in use: GitHub would refuse those runs at startup, a deployment or a rollback included
-# (EasyLife365/.github#224). When this workflow needs one more permission, add ci_dotnet_v3.yml.
+# caller file granted on the day it was tagged. So never add a permission to a workflow file that
+# callers already use: GitHub would refuse those runs at startup, a deployment or a rollback included
+# (EasyLife365/.github#224). When this workflow needs one more permission, add ci_dotnet_v3.yml. A security
+# fix goes into every version of the file.
 
 on:
   workflow_call:

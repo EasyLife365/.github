@@ -19,7 +19,7 @@ Every repository calls these rather than copying the steps, so a fix lands once.
 | `security_gate.yml` | Secret scan, dependency advisories and dependency licence checks for .NET and npm; see "Security gate" below |
 | `ci_wcag_check.yml` | Accessibility check that blocks merge in React Components |
 | `spa_build_v2.yml`, `spa_deploy.yml` | Build and deploy a single-page app |
-| `ci_dotnet.yml`, `ci_dotnet_azure.yml`, `spa_build.yml` | The names the released versions call. Do not use them in a new caller; see "Released versions keep calling" below |
+| `ci_dotnet.yml`, `ci_dotnet_azure.yml`, `spa_build.yml` | The names that versions released before the `_v2` files call. Do not use them in a new caller; see "Released versions keep calling" below |
 | `release_nuget_packages.yml` | Publish NuGet packages |
 | `hotfix_branch.yml` | Create `hotfix/vX.Y.N` from the tag that runs on a ring |
 | `azure-storage-sync.yml` | Sync blob storage between rings |
@@ -78,12 +78,14 @@ secrets and permissions their caller files had on the day they were tagged. A ta
 a rollback redeploys one. So a change to a shared workflow must keep every released caller starting
 (EasyLife365/.github#224):
 
-- **Never request a new permission under a name that is in use.** GitHub refuses the run at startup when
+- **Never add a permission to a workflow file that callers already use.** GitHub refuses the run at startup when
   the caller's job does not grant it, also when the job would be skipped. Add the changed workflow under
-  a new name (`ci_dotnet_v3.yml`), move the callers on `main`, and leave the old name as it is.
+  a new name (`ci_dotnet_v3.yml`), move the callers on `main`, and keep the permissions,
+  inputs and secrets of the old file.
 - **Never remove an input or a secret** that a released caller passes, and never add a required one.
-- `ci_dotnet.yml`, `ci_dotnet_azure.yml` and `spa_build.yml` are such old names. Callers on `main` use
-  the `_v2` files.
+- **A security fix goes into every version of the file.** Released versions run the old one at `@main`.
+- `ci_dotnet.yml`, `ci_dotnet_azure.yml` and `spa_build.yml` are such old names. Callers on `main` move to
+  the `_v2` files (EasyLife365/.github#224).
 
 ### Security gate
 
