@@ -221,7 +221,7 @@ jobs:
      # refuses those too, as in security_gate.yml (npm 11.10 or later; an older npm only warns about
      # the unknown flag).
      - name: Download dependencies (npm, no scripts)
-       uses: bahmutov/npm-install@v1
+       uses: bahmutov/npm-install@20216767ca67f0f7b4d095dc5859c5700a6581cb # v1.12.1
        if: ${{ !inputs.yarn }}
        with:
          working-directory: ${{ inputs.app-location }}
