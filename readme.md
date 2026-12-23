@@ -13,12 +13,13 @@ Every repository calls these rather than copying the steps, so a fix lands once.
 
 | Workflow | Purpose |
 |---|---|
-| `ci_dotnet.yml` | Restore, build, and test a .NET solution. Accepts a caller-supplied `checkout-ref` for Dependabot/Renovate PRs; carries no `id-token: write` and no Azure sign-in capability by design |
-| `ci_dotnet_azure.yml` | Same, plus Azure OIDC sign-in for fixtures that resolve `@Microsoft.KeyVault(...)` references. Never accepts `checkout-ref` -- for a repository's trusted (non-Dependabot) PR lane only |
+| `ci_dotnet_v2.yml` | Restore, build, and test a .NET solution. Accepts a caller-supplied `checkout-ref` for Dependabot/Renovate PRs; carries no `id-token: write` and no Azure sign-in capability by design |
+| `ci_dotnet_azure_v2.yml` | Same, plus Azure OIDC sign-in for fixtures that resolve `@Microsoft.KeyVault(...)` references. Never accepts `checkout-ref` -- for a repository's trusted (non-Dependabot) PR lane only |
 | `ci_react_build.yml`, `ci_react_unit_tests.yml`, `ci_react_publish.yml`, `ci_react_storybook_tests.yml` | The React library pipeline |
 | `security_gate.yml` | Secret scan, dependency advisories and dependency licence checks for .NET and npm; see "Security gate" below |
 | `ci_wcag_check.yml` | Accessibility check that blocks merge in React Components |
-| `spa_build.yml`, `spa_deploy.yml` | Build and deploy a single-page app |
+| `spa_build_v2.yml`, `spa_deploy.yml` | Build and deploy a single-page app |
+| `ci_dotnet.yml`, `ci_dotnet_azure.yml`, `spa_build.yml` | The names the released versions call. Do not use them in a new caller; see "Released versions keep calling" below |
 | `release_nuget_packages.yml` | Publish NuGet packages |
 | `hotfix_branch.yml` | Create `hotfix/vX.Y.N` from the tag that runs on a ring |
 | `azure-storage-sync.yml` | Sync blob storage between rings |
@@ -32,7 +33,7 @@ Every repository calls these rather than copying the steps, so a fix lands once.
 
 The private `EL.*` and `@easylife365` packages are internal, so every workflow of a repository in the
 enterprise can read them with its own `GITHUB_TOKEN` and `packages: read` (EasyLife365/Operations#594,
-EasyLife365/.github#219). `ci_dotnet.yml`, `ci_dotnet_azure.yml`, `spa_build.yml`, `security_gate.yml` and
+EasyLife365/.github#219). `ci_dotnet_v2.yml`, `ci_dotnet_azure_v2.yml`, `spa_build_v2.yml`, `security_gate.yml` and
 `dependabot_pin_indirect.yml` take no package token from the caller: the job that restores or installs
 requests `packages: read` and puts its own token in the environment of the restore and install steps,
 the .NET vulnerability listing, and the step of the licence jobs that reads `.licenceignore` through the
@@ -42,8 +43,8 @@ checkouts never persist it.
 - **No write scope next to unreviewed code.** Any code a job runs can read that job's token, and a job
   that restores runs code nobody reviewed (the packages, and with `checkout-ref` a Dependabot or
   Renovate bump). So those jobs hold no write scope, with one exception: `run-tests` in
-  `ci_dotnet_azure.yml` holds `id-token: write` for the Azure sign-in, and that file takes no
-  `checkout-ref`. In `ci_dotnet.yml` and `ci_dotnet_azure.yml` a second job, `publish-test-results`,
+  `ci_dotnet_azure_v2.yml` holds `id-token: write` for the Azure sign-in, and that file takes no
+  `checkout-ref`. In `ci_dotnet_v2.yml` and `ci_dotnet_azure_v2.yml` a second job, `publish-test-results`,
   holds `checks: write` and `pull-requests: write`: it downloads the call's TRX files and publishes them,
   and never checks out or runs code. In `security_gate.yml` the secret scan keeps `contents: read`.
 - **No fork code next to the token.** The jobs that check out and restore or install fail in their
@@ -56,19 +57,33 @@ checkouts never persist it.
   still read the token, which is read-only. The yarn and npm steps that hold it install with
   `--ignore-scripts` and refuse git dependencies, whose `prepare` script yarn v1 and npm run even then (a
   `yarn.lock` that resolves anything from git fails the step; npm gets `--allow-git=none`, which npm 11.10
-  or later honours and an older npm only warns about). In `spa_build.yml` a second pass without the token
+  or later honours and an older npm only warns about). In `spa_build_v2.yml` a second pass without the token
   (`yarn install --offline` after removing `node_modules/.yarn-integrity`, or `npm rebuild`) runs the
-  scripts. In `spa_build.yml` and the npm job of `security_gate.yml`, every other step gets a non-secret
-  placeholder in `GITHUB_PACKAGE_TOKEN` (and `NODE_AUTH_TOKEN` in `spa_build.yml`), so yarn can still read
+  scripts. In `spa_build_v2.yml` and the npm job of `security_gate.yml`, every other step gets a non-secret
+  placeholder in `GITHUB_PACKAGE_TOKEN` (and `NODE_AUTH_TOKEN` in `spa_build_v2.yml`), so yarn can still read
   the `.npmrc`.
 
 **A caller job with a permissions block must grant every scope the workflow requests, `packages: read`
 included; a caller with no block needs none.** A reusable workflow's permissions are a request capped by
 the caller's job, and a scope a partial block leaves out makes GitHub refuse the whole run at startup.
-The old secrets (`PACKAGE-TOKEN`, `PACKAGE-TOKEN-READONLY`, `package-token`, `package-token-readonly`,
-`GITHUB_PACKAGE_TOKEN`) are still declared, unused and optional, so a caller that passes them keeps
-starting; a later change removes them. `release_nuget_packages.yml` publishes and keeps its `PACKAGE-TOKEN`.
+The `_v2` files declare no package token secret, so a caller that passes one does not start.
+`security_gate.yml` and `dependabot_pin_indirect.yml` still declare theirs, unused and optional, so a
+caller that passes it keeps starting. `release_nuget_packages.yml` publishes and keeps its `PACKAGE-TOKEN`.
 The `ci_react_*` workflows still take their package token from the caller.
+
+### Released versions keep calling
+
+A product's released tags and hotfix branches call the shared workflows at `@main`, with the inputs,
+secrets and permissions their caller files had on the day they were tagged. A tag cannot be changed, and
+a rollback redeploys one. So a change to a shared workflow must keep every released caller starting
+(EasyLife365/.github#224):
+
+- **Never request a new permission under a name that is in use.** GitHub refuses the run at startup when
+  the caller's job does not grant it, also when the job would be skipped. Add the changed workflow under
+  a new name (`ci_dotnet_v3.yml`), move the callers on `main`, and leave the old name as it is.
+- **Never remove an input or a secret** that a released caller passes, and never add a required one.
+- `ci_dotnet.yml`, `ci_dotnet_azure.yml` and `spa_build.yml` are such old names. Callers on `main` use
+  the `_v2` files.
 
 ### Security gate
 

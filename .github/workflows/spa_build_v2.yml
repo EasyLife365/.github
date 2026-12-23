@@ -1,0 +1,279 @@
+name: SPA Build
+
+# WHY _v2: a released tag or a hotfix branch keeps calling spa_build.yml at @main with the permissions its
+# caller file granted on the day it was tagged. So a new permission is never requested under a name that
+# is already in use: GitHub would refuse those runs at startup, a deployment or a rollback included
+# (EasyLife365/.github#224). When this workflow needs one more permission, add spa_build_v3.yml.
+
+on:
+  workflow_call:
+   inputs:
+     skip:
+       description: 'Skip the whole job. The job still reports under its usual name as skipped, which counts as passing for a required check, and bills nothing. A caller sets it from a changed-paths job on a pull request that cannot affect this job; the merge queue should leave it false.'
+       required: false
+       type: boolean
+       default: false
+     app-location:
+       description: The project location of the app
+       required: true
+       type: string
+     app-target:
+       description: The project target of the app
+       required: true
+       type: string
+     app-artifact:
+       description: The project artifact of the app
+       required: true
+       type: string
+     yarn:
+       description: Use Yarn v1 for dependency installation
+       required: false
+       type: boolean
+       default: false
+     telemetry-client-id:
+       description: Optional telemetry client id override injected at build time
+       required: false
+       type: string
+       default: ''
+     telemetry-connection-string:
+       description: Application Insights connection string injected at build time. Preferred over the
+         instrumentation key, which is the retired ingestion path; leave empty to keep the key only.
+       required: false
+       type: string
+       default: ''
+     telemetry-connection-string-env-name:
+       description: The environment variable name to use for the telemetry connection string
+       required: false
+       type: string
+       default: 'VITE_EASY_APPINSIGHTS_CONNECTIONSTRING'
+     telemetry-env-name:
+       description: The environment variable name to use for telemetry client id
+       required: false
+       type: string
+       default: 'VITE_TELEMETRY_CLIENTID'
+     upload-artifact:
+       description: Whether to upload the build artifact
+       required: false
+       type: boolean
+       default: true
+     checkout-ref:
+       description: The head commit of the pull request to check out, github.event.pull_request.head.sha (any other value is refused). Needed only by a
+         caller using pull_request_target (which otherwise leaves github.sha resolving to the BASE
+         branch, not the pull request being tested) -- leave empty for the normal push/pull_request
+         case.
+       required: false
+       type: string
+       default: ''
+     timeout-minutes:
+       description: 'Job timeout in minutes. A caller''s build script can run its check gate, unit tests included, before vite build, so this is not a bundle-only step. The default is about 2.3 times the slowest build over 30 days (Collaboration Cockpit, 10.9 min; P90 10.3 min) and leaves room for a runner 1.6 times slower (EasyLife365/.github#187). Raise it for an app that is legitimately slower; a hung build still fails at the limit instead of holding the runner for six hours.'
+       required: false
+       type: number
+       default: 25
+
+env:
+  CI: false
+
+# PACKAGE TOKEN (EasyLife365/Operations#594, EasyLife365/.github#219). The private @easylife365
+# packages are internal, so the build job installs them with its own token and packages: read; no
+# package token comes from the caller. The job holds read scopes only, so the token the install
+# steps get can write nothing, also on the path that builds an unreviewed Dependabot/Renovate bump
+# (checkout-ref). A pull request from a fork is refused before the checkout (first step).
+#
+# A CALLER MUST GRANT contents: read AND packages: read, or have no permissions block at all: anything a
+# PARTIAL caller block leaves out becomes "none", and GitHub then refuses the whole run at startup.
+permissions:
+   contents: read
+   packages: read
+   # id-token: write removed -- nothing in this job uses OIDC (no azure/login or equivalent step
+   # anywhere in this file). It was dead scope, and now that this job can run against checkout-ref
+   # (untrusted Dependabot/Renovate content), granting it unconditionally would have exposed an
+   # OIDC-minting credential to a compromised dependency's build-time script for no functional
+   # reason. If a future caller genuinely needs OIDC here, it needs the same restructuring
+   # ci_dotnet_v2.yml needs -- a job carrying checkout-ref must never also carry id-token: write --
+   # not simply adding this back.
+
+jobs:
+  build:
+   if: ${{ !inputs.skip }}
+   runs-on: 'ubuntu-latest'
+   timeout-minutes: ${{ inputs.timeout-minutes }}
+   # Non-secret placeholders, not the token. yarn v1 expands ${GITHUB_PACKAGE_TOKEN} from the
+   # repository's .npmrc, and npm/yarn expand ${NODE_AUTH_TOKEN} from the .npmrc setup-node writes,
+   # on EVERY command, and fail when the variable is unset. setup-node also exports NODE_AUTH_TOKEN to
+   # every later step when it is set on its own step, so it must never see the real token. Only the
+   # "Download dependencies" steps below override both with the job's token; any other step that
+   # reaches the private feed gets a 401 instead of a credential.
+   env:
+     GITHUB_PACKAGE_TOKEN: no-package-token-in-this-step
+     NODE_AUTH_TOKEN: no-package-token-in-this-step
+
+   steps:
+     # The job's token reads the organization's internal packages, and any code the job runs can read
+     # the token. So the code of a pull request from a fork never runs here: the job fails before the
+     # checkout, on every pull request event (pull_request_target included, whatever the caller checks
+     # out). A deleted fork leaves head.repo empty, which is refused too.
+     - name: Refuse a pull request from a fork
+       if: ${{ startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name != github.repository }}
+       shell: bash
+       run: |
+         echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository, or ask a maintainer to, and open the pull request from there."
+         exit 1
+
+     # checkout-ref makes this job check out a pull request's own code in a pull_request_target
+     # run, which holds secrets, so it is accepted only for a bot's own pull request. github.actor
+     # alone does not prove that: it is whoever caused the event, which an outsider can arrange to be
+     # dependabot[bot] (Dependabot updating a branch of their fork), and a re-run keeps it. The author
+     # of the pull request, the repository its branch lives in and its head commit cannot be set by
+     # anyone else. Every value reaches the shell through env:, never as an expression inside run:,
+     # so no value can become shell code (EasyLife365/.github#191).
+     - name: Refuse checkout-ref for anyone but an allow-listed bot
+       if: ${{ inputs.checkout-ref != '' }}
+       shell: bash
+       env:
+         CHECKOUT_REF: ${{ inputs.checkout-ref }}
+         EVENT_NAME: ${{ github.event_name }}
+         ACTOR: ${{ github.actor }}
+         PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+         PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+         REPOSITORY: ${{ github.repository }}
+       run: |
+         set -euo pipefail
+         is_bot() { [ "$1" = 'dependabot[bot]' ] || [ "$1" = 'renovate[bot]' ]; }
+         # Only GitHub-made values (event name, logins, repository names) are printed, never
+         # checkout-ref itself, so the message cannot carry a workflow command.
+         reason=''
+         if [ "$EVENT_NAME" != 'pull_request_target' ]; then
+           reason="the event is $EVENT_NAME, not pull_request_target"
+         elif ! is_bot "$PR_AUTHOR"; then
+           reason="the pull request was opened by '$PR_AUTHOR', not by dependabot[bot] or renovate[bot]"
+         elif ! is_bot "$ACTOR"; then
+           reason="the event was caused by '$ACTOR', not by dependabot[bot] or renovate[bot]"
+         elif [ "$PR_HEAD_REPO" != "$REPOSITORY" ]; then
+           reason="the pull request branch lives in '$PR_HEAD_REPO', not in '$REPOSITORY'"
+         elif [ "$CHECKOUT_REF" != "$PR_HEAD_SHA" ]; then
+           reason='checkout-ref is not the head commit of the pull request'
+         fi
+         if [ -n "$reason" ]; then
+           echo "::error::Refusing to check out checkout-ref: $reason."
+           exit 1
+         fi
+         echo "checkout-ref accepted: the head commit of a pull request opened by $PR_AUTHOR in $REPOSITORY."
+
+     - name: Checkout
+       uses: actions/checkout@v7
+       with:
+         ref: ${{ inputs.checkout-ref || github.sha }}
+         fetch-depth: 0
+         fetch-tags: true
+         # A caller using pull_request_target passes checkout-ref for Dependabot/Renovate PRs, so
+         # this job runs against a dependency bump it hasn't reviewed -- nothing in this job pushes
+         # or comments, so there's no reason to leave a credential on disk for the rest of it.
+         persist-credentials: false
+
+     # actions/setup-node@v7 always writes "_authToken=${NODE_AUTH_TOKEN}" into the generated .npmrc
+     # and re-exports NODE_AUTH_TOKEN to every later step when the variable is present here. It gets
+     # the job's placeholder above, never the token: the token set here would reach the build.
+     - uses: actions/setup-node@v7
+       with:
+         node-version: '24.x'
+         registry-url: 'https://npm.pkg.github.com'
+         scope: '@easylife365'
+
+     - name: Install Yarn v1
+       if: ${{ inputs.yarn }}
+       run: npm install -g yarn@1
+
+     # Two passes, so no install script of a dependency runs next to the package token. The first
+     # downloads everything into yarn's cache and links node_modules with --ignore-scripts, holding the
+     # token. The second holds only the placeholders: with node_modules/.yarn-integrity gone, yarn
+     # treats every package as new and runs all install scripts (the project's own included), from
+     # the cache with --offline, so it needs no feed. YARN_IGNORE_PATH keeps a yarn-path in a .yarnrc
+     # of the checked-out content from replacing the runner's yarn while the token is set.
+     # yarn v1 ignores --ignore-scripts for a git dependency: it runs a nested install with scripts to
+     # pack one that has a prepare script. So a yarn.lock that resolves anything from git is refused
+     # before the install, and the token never meets that code.
+     - name: Download dependencies (yarn, no scripts)
+       if: ${{ inputs.yarn }}
+       run: |
+         if [ -f yarn.lock ] && grep -nE '^[[:space:]]+resolved "([a-z+]*git[a-z+]*:|ssh:|github:|gitlab:|bitbucket:|https://codeload\.github\.com/|[^"]*\.git(#|"))' yarn.lock; then
+           echo "::error file=yarn.lock::yarn.lock resolves the dependencies above from git, whose prepare script yarn v1 runs even with --ignore-scripts. Install them from a registry instead."
+           exit 1
+         fi
+         yarn install --frozen-lockfile --ignore-scripts
+       env:
+         GITHUB_PACKAGE_TOKEN: ${{ github.token }}
+         NODE_AUTH_TOKEN: ${{ github.token }}
+         YARN_IGNORE_PATH: '1'
+
+     - name: Run the install scripts (yarn, no package token)
+       if: ${{ inputs.yarn }}
+       env:
+         YARN_IGNORE_PATH: '1'
+       run: |
+         rm -f node_modules/.yarn-integrity
+         yarn install --frozen-lockfile --offline
+
+     # The same split for npm: npm ci --ignore-scripts with the token, then npm rebuild without it,
+     # which runs the install scripts of every installed package and of the project itself.
+     # --ignore-scripts alone does not stop npm running code from a git dependency, so --allow-git=none
+     # refuses those too, as in security_gate.yml (npm 11.10 or later; an older npm only warns about
+     # the unknown flag).
+     - name: Download dependencies (npm, no scripts)
+       uses: bahmutov/npm-install@v1
+       if: ${{ !inputs.yarn }}
+       with:
+         working-directory: ${{ inputs.app-location }}
+         install-command: npm ci --ignore-scripts --allow-git=none
+       env:
+         GITHUB_PACKAGE_TOKEN: ${{ github.token }}
+         NODE_AUTH_TOKEN: ${{ github.token }}
+
+     - name: Run the install scripts (npm, no package token)
+       if: ${{ !inputs.yarn }}
+       working-directory: ${{ inputs.app-location }}
+       run: npm rebuild
+
+     - uses: EasyLife365/get-version-action@v1.2.2
+       id: version
+
+     - name: Set version (npm)
+       if: ${{ !inputs.yarn }}
+       run: npm version ${{ steps.version.outputs.versionWithoutV }} --no-git-tag-version
+       working-directory: ${{ inputs.app-location }}
+
+     # yarn version runs the project's preversion/version/postversion scripts; the placeholders are
+     # enough for yarn to read the .npmrc, it needs no feed.
+     - name: Set version (yarn)
+       if: ${{ inputs.yarn }}
+       run: yarn version --new-version ${{ steps.version.outputs.versionWithoutV }} --no-git-tag-version
+       working-directory: ${{ inputs.app-location }}
+
+     - name: Override telemetry env variable
+       if: inputs.telemetry-client-id != ''
+       run: echo "${{ inputs.telemetry-env-name }}=${{ inputs.telemetry-client-id }}" >> "$GITHUB_ENV"
+
+     - name: Override telemetry connection string env variable
+       if: inputs.telemetry-connection-string != ''
+       run: echo "${{ inputs.telemetry-connection-string-env-name }}=${{ inputs.telemetry-connection-string }}" >> "$GITHUB_ENV"
+
+     # The build runs code of the dependencies (vite plugins, build tools) and gets the placeholders
+     # only: a build script that downloads from the private feed itself fails with a 401.
+     - name: Build (npm)
+       if: ${{ !inputs.yarn }}
+       run: "npm run build:${{ inputs.app-target }}"
+       working-directory: ${{ inputs.app-location }}
+
+     - name: Build (yarn)
+       if: ${{ inputs.yarn }}
+       run: "yarn build:${{ inputs.app-target }}"
+       working-directory: ${{ inputs.app-location }}
+
+     - name: Upload build app artifact
+       if: ${{ inputs.upload-artifact }}
+       uses: actions/upload-artifact@v7.0.2
+       with:
+         name: ${{ inputs.app-artifact }}
+         path: "${{ inputs.app-location }}/dist"
+         include-hidden-files: true
+         retention-days: 15
