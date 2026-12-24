@@ -54,7 +54,7 @@ jobs:
           # No later step talks to the git remote, so no credential stays on disk next to package code.
           persist-credentials: false
 
-      - uses: EasyLife365/get-version-action@v1.2.2
+      - uses: EasyLife365/get-version-action@v1.2.3
         if: ${{ inputs.publish }}
         id: version
 

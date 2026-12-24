@@ -254,7 +254,7 @@ jobs:
           # by any code that runs afterward, including a package's own build-time targets.
           persist-credentials: false
 
-      - uses: EasyLife365/get-version-action@v1.2.2
+      - uses: EasyLife365/get-version-action@v1.2.3
         id: version
 
       # Runs detached so restore and build proceed while it works. Ported from EasyLife365-
