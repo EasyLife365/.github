@@ -26,7 +26,7 @@ Every repository calls these rather than copying the steps, so a fix lands once.
 | `deployment_gate_v2.yml` | `deployment_gate.yml` for the gate behind the builds, and after the approval the infrastructure check. The caller grants `id-token: write`. The check at the start of a deployment, and the tags released before this file, keep calling `deployment_gate.yml` |
 | `infrastructure_check.yml` | Stops a deployment when the ring was not provisioned from a tag with the same infrastructure folder (EasyLife365/Operations#648). It only reads the provisioning records of the product's resource group. Going back to an older version whose infrastructure the ring had before needs no provisioning: Development lets it pass, Insiders and Production with an emergency reason. `deployment_gate_v2.yml` calls it; a workflow without that gate calls it directly |
 | `ci_dotnet.yml`, `ci_dotnet_azure.yml`, `spa_build.yml`, `ci_react_publish.yml` | The names that versions released before the `_v2` files call. Do not use them in a new caller; see "Released versions keep calling" below |
-| `release_nuget_packages.yml` | Publish NuGet packages, then check that each one is internal; see "Package visibility" below |
+| `release_nuget_packages.yml` | Check that every package accepts the push, publish the NuGet packages, then check that each one is internal; see "Write access before publishing", "When a NuGet push stops halfway" and "Package visibility" below |
 | `hotfix_branch.yml` | Create `hotfix/vX.Y.N` from the tag that runs on a ring |
 | `azure-storage-sync.yml` | Sync blob storage between rings |
 | `notify_failure.yml` | Post a failed run to the Teams Pipelines channel; see "Pipeline alerts" below |
@@ -111,6 +111,22 @@ the reason and what to do next. The run's summary page also lists what was publi
   Except after a `409`, when nothing was published, or for a pre-release, *Re-run failed jobs* is enough.
 
 When the output does not show the package, the summary says so and names none.
+
+### Write access before publishing
+
+A package accepts the job's token only when it gives the releasing repository the **Write** role, and the push
+stops at the first package that refuses. So `release_nuget_packages.yml` asks every package first and publishes
+nothing when one refuses. It pushes a version the package already has: GitHub answers `409` when the role is
+there and `403` when it is not, and publishes nothing either way. No API returns the role.
+
+When *Check that every package accepts the push* fails:
+
+1. Open each package it names, then *Package settings > Manage Actions access*, and give the repository the
+   **Write** role. This needs the Admin role on the package; if you do not see *Package settings*, ask an
+   organization owner.
+2. Re-run the failed job. Nothing was published.
+
+A package with no version yet is not tested: the push creates it. The npm publishes do not have this check yet.
 
 ### Package visibility
 
@@ -704,6 +720,7 @@ Prerequisites, the rules the review applies, and the rollout order are documente
 | `scripts/pr-compliance.mjs` | The deterministic pull request checks run by `pr_compliance.yml` |
 | `scripts/pr-agent-review.mjs` | The agent-review check run by `pr_agent_review.yml` |
 | `scripts/keyvault-references.mjs` | Refreshes and checks the Key Vault references of a ring's apps; wrapped by the action `actions/keyvault-references`. See "Key Vault references after provisioning" |
+| `scripts/check-package-write-access.mjs` | The check before a NuGet publish; see "Write access before publishing" |
 | `scripts/report-publish-failure.mjs` | Names the package that stopped a NuGet push; see "When a NuGet push stops halfway" |
 | `scripts/check-package-visibility.mjs` | The visibility check after a publish; see "Package visibility" |
 | `scripts/post-deploy-check.mjs` | The check after a deploy run by `post_deploy_check.yml` |
