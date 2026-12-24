@@ -1,0 +1,300 @@
+name: React publish
+
+# Builds the React library from the release tag and publishes it to GitHub Packages with the job's own
+# token (EasyLife365/.github#230). ci_react_publish.yml is the older version of this workflow: it needs a
+# token from the caller and stays only for tags released before this file existed.
+#
+# Three jobs, because any code a job runs can read that job's token and influence its later steps:
+#   version  contents: read. Decides what may be published, and runs no code of the commit.
+#   build    contents: read. Installs, tests, builds and packs with the code of every dependency.
+#   publish  packages: write. Publishes the packed file: no checkout, no install, no package script.
+#
+# A CALLER MUST GRANT contents: read AND packages: write in its own permissions block. Never
+# add a permission to this file once a released tag calls it: add ci_react_publish_v3.yml ("Released
+# versions keep calling" in the readme).
+#
+# The package itself must give the calling repository the Write role (package settings, Manage Actions
+# access). Without it the publish answers 403 and nothing is published.
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  # A release version becomes `latest` or `maint-X.Y`, and consumers take it up without an agent review
+  # (pr-agent-review.mjs, internal library bumps, EasyLife365/.github-private#593), so it needs a release
+  # of its tag whose commit is on main or a hotfix/ branch. A pre-release needs a release of its tag, on
+  # any branch. Everything else stops here, before the build. RESIDUAL: until the hotfix and tag rulesets
+  # are active (EasyLife365/.github-private#325), anyone with Write on the library can create a hotfix/
+  # branch with unreviewed code and release it.
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      name: ${{ steps.check.outputs.name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Check what may be published
+        id: check
+        shell: bash
+        env:
+          EL_EVENT_NAME: ${{ github.event_name }}
+          EL_REF_TYPE: ${{ github.ref_type }}
+          EL_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          # Control characters are stripped from everything echoed into a workflow command.
+          fail() { echo "::error::$(printf '%s' "$1" | tr -d '\000-\037\177') Not publishing."; exit 1; }
+
+          version_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          name_re='^@easylife365/[a-z0-9._-]+$'
+
+          if [[ "$EL_EVENT_NAME" != release || "$EL_REF_TYPE" != tag || "$EL_REF_NAME" != v* ]]; then
+            fail "A version is published by a GitHub release of its vX.Y.Z tag; this run is event '$EL_EVENT_NAME', $EL_REF_TYPE '$EL_REF_NAME'."
+          fi
+          VERSION="${EL_REF_NAME#v}"
+          [[ "$VERSION" =~ $version_re ]] || fail "Version '$VERSION' is not MAJOR.MINOR.PATCH[-prerelease]."
+          name="$(jq -r .name package.json)"
+          [[ "$name" =~ $name_re ]] || fail "Package name '$name' is not an @easylife365/ package name."
+
+          if [[ "$VERSION" != *-* ]]; then
+            reviewed=false
+            while IFS= read -r branch; do
+              if git merge-base --is-ancestor HEAD "$branch"; then reviewed=true; break; fi
+            done < <(git for-each-ref --format='%(refname)' refs/remotes/origin/main 'refs/remotes/origin/hotfix/')
+            [ "$reviewed" = true ] || fail "The commit of v$VERSION is on neither main nor a hotfix/ branch. For a hotfix release after its branch was deleted, recreate hotfix/v$VERSION at the tag commit and re-run."
+          fi
+
+          {
+            echo "version=$VERSION"
+            echo "name=$name"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    env:
+      # Same heap as ci_react_build.yml, so a release builds whenever its pull request built.
+      NODE_OPTIONS: --max-old-space-size=4096
+      # Not credentials: npm and yarn v1 refuse to start when an .npmrc names an unset variable. The library
+      # installs public packages only.
+      GITHUB_PACKAGE_TOKEN: no-package-token-in-this-job
+      NODE_AUTH_TOKEN: no-package-token-in-this-job
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.x'
+
+      - name: Install Yarn v1
+        run: npm install -g yarn@1
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile
+
+      # Before the build, so a failing suite stops the release and nothing is published.
+      - name: Unit tests
+        run: yarn test
+
+      - name: Set version
+        run: yarn version --new-version "$PKG_VERSION" --no-git-tag-version
+        env:
+          PKG_VERSION: ${{ needs.version.outputs.version }}
+
+      - name: Build
+        run: yarn build
+
+      - name: Pack
+        id: pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/npm-package"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/npm-package"
+          cd "$RUNNER_TEMP/npm-package"
+          mv ./*.tgz package.tgz
+          echo "sha256=$(sha256sum package.tgz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/npm-package/package.tgz
+          if-no-files-found: error
+          # Re-running all jobs after a refused publish uploads it again.
+          overwrite: true
+          retention-days: 7
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm-package
+          path: npm-package
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.x'
+          registry-url: 'https://npm.pkg.github.com'
+          scope: '@easylife365'
+          # Without a checkout there is no lock file to cache by.
+          package-manager-cache: false
+
+      # Third-party code ran in the build job, and npm takes settings from the packed package.json. So it is
+      # read here exactly as npm publish reads it (npm's own pacote), in a step without the token, and only
+      # the expected name and version and a plain registry entry are accepted.
+      - name: Check the packed file
+        shell: bash
+        env:
+          PKG_NAME: ${{ needs.version.outputs.name }}
+          PKG_VERSION: ${{ needs.version.outputs.version }}
+          PKG_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          file=./npm-package/package.tgz
+          if ! sha256sum --check --status <<< "$PKG_SHA256  $file"; then
+            echo "::error::The downloaded package is not the one the build job packed. Not publishing."
+            exit 1
+          fi
+          node - "$file" "$PKG_NAME" "$PKG_VERSION" <<'JS'
+          const { execFileSync } = require('child_process');
+          const path = require('path');
+          const [file, name, version] = process.argv.slice(2);
+          const npmRoot = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim();
+          const pacote = require(path.join(npmRoot, 'npm/node_modules/pacote'));
+          const refuse = (why) => {
+            console.log('::error::' + why.replace(/[\x00-\x1f\x7f]/g, '') + ' Not publishing.');
+            process.exit(1);
+          };
+          pacote.manifest('file:' + path.resolve(file), { fullMetadata: true, fullReadJson: true }).then((m) => {
+            if (m.name !== name || m.version !== version) refuse(`The packed package is '${m.name}' '${m.version}', but ${name} ${version} is being published.`);
+            if (m.tag !== undefined) refuse('The packed package.json has a "tag".');
+            const extra = Object.keys(m.publishConfig ?? {}).filter((key) => key !== 'registry');
+            if (extra.length) refuse(`The packed package.json has publishConfig settings other than registry: ${extra.join(', ')}.`);
+            console.log(`Packed package accepted: ${name} ${version}.`);
+          }).catch((error) => refuse(`The packed package cannot be read: ${error.message}`));
+          JS
+
+      # Which npm dist-tag a version is published under. npm 11 refuses a version below the highest released
+      # one, and a pre-release, without --tag (npm/cli#7939, npm/cli#7910). A hotfix of an older line gets
+      # `maint-<MAJOR>.<MINOR>`, so it never becomes `latest`:
+      #
+      #   - greater than latest, release version  -> latest
+      #   - greater than latest, pre-release (-)  -> next
+      #   - equal or lower than latest            -> maint-<MAJOR>.<MINOR>
+      #   - no latest (404, package not visible, or only non-latest tags) -> only X.Y.0 may publish;
+      #     a hotfix has PATCH > 0, so it is refused instead of becoming latest by accident
+      #
+      # A re-release of an older patch moves `maint-X.Y` backwards; that is accepted. A registry lookup that
+      # fails for any other reason fails the job: nothing is published under a guessed tag. The comparison
+      # is dependency-free and follows SemVer 2.0.0 section 11; the version job validated the version.
+      #
+      # --ignore-scripts runs nothing from the packed file. The tag and the registry are always given on the
+      # command line.
+      - name: Publish the package
+        shell: bash
+        env:
+          PKG_NAME: ${{ needs.version.outputs.name }}
+          PKG_VERSION: ${{ needs.version.outputs.version }}
+          NODE_AUTH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          # Control characters are stripped from everything echoed into a workflow command.
+          clean() { printf '%s' "$1" | tr -d '\000-\037\177'; }
+          fail() { echo "::error::$(clean "$1") Not publishing."; exit 1; }
+
+          version_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+
+          core="${PKG_VERSION%%-*}"
+          line="${core%.*}"
+          patch="${core##*.}"
+
+          err_file="$(mktemp)"
+          if latest="$(npm view "$PKG_NAME" dist-tags.latest 2>"$err_file")"; then
+            latest="${latest//[$'\r\n']/}"
+          elif grep -q 'E404' "$err_file"; then
+            latest=""
+          else
+            clean "$(cat "$err_file")"; echo
+            fail "Could not read the current latest of $PKG_NAME, so the tag is unknown."
+          fi
+
+          if [ -n "$latest" ] && ! [[ "$latest" =~ $version_re ]]; then
+            fail "The registry returned '$latest' as latest of $PKG_NAME, which is not a version."
+          fi
+
+          if [ -z "$latest" ]; then
+            if [ "$patch" != 0 ]; then
+              fail "$PKG_NAME has no latest and $PKG_VERSION has PATCH > 0 (a hotfix has PATCH > 0). Either the package is not visible to this token, or it is new: a new package starts at X.Y.0, so publish X.Y.0 first or publish by hand. Or it exists with only maint tags: set latest by hand once."
+            fi
+            result=greater
+            reason="$PKG_NAME has no latest yet (first publish of $core)."
+          else
+            result="$(node -e '
+              const parse = (v) => {
+                const [core, pre] = v.split(/-(.+)/);
+                return { n: core.split(".").map(Number), pre: pre ? pre.split(".") : [] };
+              };
+              const isNum = (s) => /^[0-9]+$/.test(s);
+              const cmpId = (a, b) => {
+                if (isNum(a) && isNum(b)) return Math.sign(Number(a) - Number(b));
+                if (isNum(a)) return -1;
+                if (isNum(b)) return 1;
+                return a < b ? -1 : a > b ? 1 : 0;
+              };
+              const cmp = (x, y) => {
+                const a = parse(x), b = parse(y);
+                for (let i = 0; i < 3; i++) if (a.n[i] !== b.n[i]) return a.n[i] > b.n[i] ? 1 : -1;
+                if (!a.pre.length && !b.pre.length) return 0;
+                if (!a.pre.length) return 1;
+                if (!b.pre.length) return -1;
+                for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
+                  if (a.pre[i] === undefined) return -1;
+                  if (b.pre[i] === undefined) return 1;
+                  const c = cmpId(a.pre[i], b.pre[i]);
+                  if (c !== 0) return c;
+                }
+                return 0;
+              };
+              console.log(cmp(process.argv[1], process.argv[2]) > 0 ? "greater" : "not-greater");
+            ' "$PKG_VERSION" "$latest")"
+            reason="$PKG_VERSION is ${result/not-greater/not greater} than the current latest $latest."
+          fi
+
+          case "$result" in
+            greater) if [[ "$PKG_VERSION" == *-* ]]; then tag=next; else tag=latest; fi ;;
+            not-greater) tag="maint-$line" ;;
+            *) fail "Unexpected comparison result '$result'." ;;
+          esac
+
+          npm publish ./npm-package/package.tgz --ignore-scripts --tag "$tag" "--@easylife365:registry=https://npm.pkg.github.com"
+
+          {
+            echo "### npm publish"
+            echo "- Package: \`$PKG_NAME\` version \`$PKG_VERSION\`"
+            echo "- Dist-tag: \`$tag\`"
+            echo "- Why: $reason"
+          } >> "$GITHUB_STEP_SUMMARY"

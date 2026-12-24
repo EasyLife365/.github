@@ -181,7 +181,7 @@ export function isDependencyOnlyChange(files) {
 // A pull request that only moves the version of our own packages (@easylife365/* on GitHub Packages,
 // the EL.* NuGet suite) to a higher plain X.Y.Z, whoever wrote it; on a hotfix/ base, only a higher
 // patch of the same MAJOR.MINOR. The shared publish workflows publish a release version only from a
-// release whose tag commit is on main or a hotfix/ branch (ci_react_publish.yml,
+// release whose tag commit is on main or a hotfix/ branch (ci_react_publish_v2.yml,
 // release_nuget_packages.yml); the consumer pull request only moves the pointer. Unlike the Dependabot
 // route this judges every CHANGED LINE, not only the file names, so no provenance is needed.
 //
