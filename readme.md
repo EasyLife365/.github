@@ -43,9 +43,9 @@ checkouts never persist it.
 
 - **No write scope next to unreviewed code.** Any code a job runs can read that job's token, and a job
   that restores runs code nobody reviewed (the packages, and with `checkout-ref` a Dependabot or
-  Renovate bump). So those jobs hold no write scope, with one exception: `run-tests` in
+  Renovate bump). So those jobs hold no write scope, with two exceptions. `run-tests` in
   `ci_dotnet_azure_v2.yml` holds `id-token: write` for the Azure sign-in, and that file takes no
-  `checkout-ref`. In `ci_dotnet_v2.yml` and `ci_dotnet_azure_v2.yml` a second job, `publish-test-results`,
+  `checkout-ref`. The job of `release_nuget_packages.yml` holds `packages: write` to publish. In `ci_dotnet_v2.yml` and `ci_dotnet_azure_v2.yml` a second job, `publish-test-results`,
   holds `checks: write` and `pull-requests: write`: it downloads the call's TRX files and publishes them,
   and never checks out or runs code. In `security_gate.yml` the secret scan keeps `contents: read`.
 - **No fork code next to the token.** The jobs that check out and restore or install fail in their
@@ -69,7 +69,9 @@ included; a caller with no block needs none.** A reusable workflow's permissions
 the caller's job, and a scope a partial block leaves out makes GitHub refuse the whole run at startup.
 The `_v2` files declare no package token secret, so a caller that passes one does not start.
 `security_gate.yml` and `dependabot_pin_indirect.yml` still declare theirs, unused and optional, so a
-caller that passes it keeps starting. `release_nuget_packages.yml` publishes and keeps its `PACKAGE-TOKEN`.
+caller that passes it keeps starting. `release_nuget_packages.yml` restores and publishes
+with the job's own token too, and declares its old `PACKAGE-TOKEN` the same way (EasyLife365/.github#230). Its one job restores, builds and packs
+with a token that can publish, the second exception under *No write scope next to unreviewed code*.
 
 The `ci_react_*` workflows and `ci_wcag_check.yml` use no package token for their checks, not even the job's
 own: the React library installs public packages only (EasyLife365/.github#221). A dependency from the private

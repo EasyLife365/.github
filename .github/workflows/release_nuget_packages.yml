@@ -15,14 +15,14 @@ on:
 
     secrets:
       PACKAGE-TOKEN:
-        description: 'The PAT that restores and publishes the EL.* packages. Publishing keeps it: the move to GITHUB_TOKEN in EasyLife365/Operations#594 covers restores only. Only the restore and the push steps see it; build, pack and Azurite do not.'
-        required: true
+        description: 'Deprecated and unused: the job restores and publishes with its own GITHUB_TOKEN (EasyLife365/.github#230). Declared so that a released tag that passes it keeps starting.'
+        required: false
 
+# With packages: write, this job's own token can publish. It publishes a package only when the package gives
+# the calling repository write access. A new package is linked to that repository by its RepositoryUrl.
 permissions:
   contents: read
   packages: write
-  checks: write
-  pull-requests: write
 
 jobs:
   release-with-tests:
@@ -108,7 +108,7 @@ jobs:
       - name: Restore
         run: dotnet restore
         env:
-            GITHUB_PACKAGE_TOKEN: ${{ secrets.PACKAGE-TOKEN }}
+            GITHUB_PACKAGE_TOKEN: ${{ github.token }}
 
       - name: Setup Node.js environment
         if: ${{ inputs.use-azurite }}
@@ -134,9 +134,14 @@ jobs:
           -p:IncludeSymbols=true
           -p:SymbolPackageFormat=snupkg
 
+      # Of the script steps, only Restore and this one put the token in env. Code in any step of the job can
+      # still read the job's token.
       - name: Publish packages
+        shell: bash
+        env:
+          NUGET_PUSH_TOKEN: ${{ github.token }}
         run: >
           dotnet nuget push "nupkgs/*.nupkg"
-          --api-key ${{ secrets.PACKAGE-TOKEN }}
+          --api-key "$NUGET_PUSH_TOKEN"
           --source https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json
           ${{ steps.origin.outputs.skip-duplicate }}
