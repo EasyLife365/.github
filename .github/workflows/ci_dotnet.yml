@@ -285,13 +285,28 @@ jobs:
         with:
           dotnet-version: ${{ inputs.dotnet-version }}
 
+      # Never saved by a run that sets checkout-ref; a pull_request run saves only in its own scope. The same key and prefix are in
+      # ci_dotnet*.yml, ci_dotnet_azure*.yml and release_nuget_packages.yml: change them together.
       - name: Cache NuGet packages
+        if: ${{ inputs.checkout-ref == '' }}
         uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/*.csproj') }}
           restore-keys: |
-            ${{ runner.os }}-nuget-
+            ${{ runner.os }}-nuget-v2-
+
+      # checkout-ref is a bump nobody reviewed: it may read the cache and never saves one. GitHub
+      # also gives pull_request_target a read-only cache token: never declare cache-mode: write
+      # or write-only.
+      - name: Restore cached NuGet packages (read only)
+        if: ${{ inputs.checkout-ref != '' }}
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-v2-
 
       # The only step that gets the package token in its environment. Build
       # and Test run package code (MSBuild targets, test adapters) and get none; they restore
@@ -356,6 +371,9 @@ jobs:
       - name: Setup Node.js environment
         if: ${{ inputs.use-azurite && inputs.run-tests }}
         uses: actions/setup-node@v7
+        with:
+          # Its own npm cache would be saved under a name that does not know checkout-ref.
+          package-manager-cache: false
 
       # apt, not npm: the npm registry install 401s on any caller whose own setup (a prior
       # actions/setup-node with registry-url, or an .npmrc committed for its own package

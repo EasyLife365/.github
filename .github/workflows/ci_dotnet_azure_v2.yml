@@ -277,13 +277,15 @@ jobs:
         with:
           dotnet-version: ${{ inputs.dotnet-version }}
 
+      # Never saved by a run that sets checkout-ref; a pull_request run saves only in its own scope. The same key and prefix are in
+      # ci_dotnet*.yml, ci_dotnet_azure*.yml and release_nuget_packages.yml: change them together.
       - name: Cache NuGet packages
         uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/*.csproj') }}
           restore-keys: |
-            ${{ runner.os }}-nuget-
+            ${{ runner.os }}-nuget-v2-
 
       # The only step that gets the token in its environment, this job's own; the checkout takes it
       # as its default input without persisting it. Build and Test run package code (MSBuild
