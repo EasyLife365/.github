@@ -88,8 +88,9 @@ feed fails the install with an authentication error; a library that needs one ta
   `packages: write`, and it has no checkout, installs nothing and runs no package script: it publishes the file the
   build job packed, after checking its checksum and its `package.json`. The package must give the library's repository the
   **Write** role (*Package settings > Manage Actions access*); without it the publish answers `403`. The older
-  `ci_react_publish.yml` needs a token from the caller, and the organization has none any more: a hotfix of a library
-  version that still calls it must bring the change of its `build-and-release.yml` along.
+  `ci_react_publish.yml` needs a token from the caller, and the organization no longer has one: a hotfix of a library
+  version that still calls it must also move its `build-and-release.yml` to `ci_react_publish_v2.yml` and grant
+  `packages: write`.
 
 ### Package visibility
 
@@ -114,8 +115,7 @@ once, because GitHub does not let a public package become private again. The npm
 A product's released tags and hotfix branches call the shared workflows at `@main`, with the inputs,
 secrets and permissions their caller files had on the day they were tagged. A tag cannot be changed, and
 a rollback redeploys one. So a change to a shared workflow must keep every released caller starting
-(EasyLife365/.github#224). `ci_react_publish.yml` is such an old name; callers on `main` use
-`ci_react_publish_v2.yml`.
+(EasyLife365/.github#224):
 
 - **Never add a permission to a workflow file that callers already use.** GitHub refuses the run at startup when
   the caller's job does not grant it, also when the job would be skipped. Add the changed workflow under
@@ -123,8 +123,8 @@ a rollback redeploys one. So a change to a shared workflow must keep every relea
   inputs and secrets of the old file.
 - **Never remove an input or a secret** that a released caller passes, and never add a required one.
 - **A security fix goes into every version of the file.** Released versions run the old one at `@main`.
-- `ci_dotnet.yml`, `ci_dotnet_azure.yml` and `spa_build.yml` are such old names. Callers on `main` move to
-  the `_v2` files (EasyLife365/.github#224).
+- `ci_dotnet.yml`, `ci_dotnet_azure.yml`, `spa_build.yml` and `ci_react_publish.yml` are such old names. Callers
+  on `main` move to the `_v2` files (EasyLife365/.github#224, EasyLife365/.github#230).
 
 ### Security gate
 
