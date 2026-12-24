@@ -70,7 +70,9 @@ the caller's job, and a scope a partial block leaves out makes GitHub refuse the
 The `_v2` files declare no package token secret, so a caller that passes one does not start.
 `security_gate.yml` and `dependabot_pin_indirect.yml` still declare theirs, unused and optional, so a
 caller that passes it keeps starting. `release_nuget_packages.yml` restores and publishes
-with the job's own token too, and declares its old `PACKAGE-TOKEN` the same way (EasyLife365/.github#230).
+with the job's own token too, and declares its old `PACKAGE-TOKEN` the same way (EasyLife365/.github#230). Its one job restores, builds and packs
+with a token that can publish (`packages: write`), so it is a second exception to *No write scope next to
+unreviewed code*.
 
 The `ci_react_*` workflows and `ci_wcag_check.yml` use no package token for their checks, not even the job's
 own: the React library installs public packages only (EasyLife365/.github#221). A dependency from the private

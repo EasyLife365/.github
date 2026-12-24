@@ -18,13 +18,11 @@ on:
         description: 'Deprecated and unused: the job restores and publishes with its own GITHUB_TOKEN (EasyLife365/.github#230). Declared so that a released tag that passes it keeps starting.'
         required: false
 
-# packages: write publishes with this job's own token. It can publish a package only when the package gives
-# the calling repository write access; a package that is new is linked to that repository by its RepositoryUrl.
+# With packages: write, this job's own token can publish. It publishes a package only when the package gives
+# the calling repository write access. A new package is linked to that repository by its RepositoryUrl.
 permissions:
   contents: read
   packages: write
-  checks: write
-  pull-requests: write
 
 jobs:
   release-with-tests:
@@ -136,7 +134,8 @@ jobs:
           -p:IncludeSymbols=true
           -p:SymbolPackageFormat=snupkg
 
-      # Only this step and Restore have the token in their environment; build, pack and Azurite do not.
+      # Of the script steps, only Restore and this one put the token in env. Code in any step of the job can
+      # still read the job's token.
       - name: Publish packages
         shell: bash
         env:
