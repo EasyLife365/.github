@@ -29,6 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       packages: ${{ steps.packed.outputs.packages }}
+      push: ${{ steps.push.outcome }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -156,9 +157,35 @@ jobs:
             echo "END_OF_PACKAGES"
           } >> "$GITHUB_OUTPUT"
 
-      # Of the script steps, only Restore and this one put the token in env. Code in any step of the job can
+      # The push stops at the first package that refuses this job's token, with the ones before it published.
+      # So ask every package first, and publish nothing when one refuses. The script comes from this file's
+      # own repository and commit, as in the visibility job below.
+      - name: Checkout the check script
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .easylife-workflows
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/check-package-write-access.mjs
+            scripts/lib/package-write-access.mjs
+            scripts/lib/package-visibility.mjs
+            scripts/lib/pipeline-alert.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Check that every package accepts the push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_OWNER: ${{ github.repository_owner }}
+          PACKAGES: ${{ steps.packed.outputs.packages }}
+        run: node .easylife-workflows/scripts/check-package-write-access.mjs
+
+      # Of the script steps, only Restore, the check above and this one put the token in env. Code in any step of the job can
       # still read the job's token.
       - name: Publish packages
+        id: push
         shell: bash
         env:
           NUGET_PUSH_TOKEN: ${{ github.token }}
@@ -176,10 +203,11 @@ jobs:
     name: Package visibility
     needs: release-with-tests
     # Also after a push that stopped halfway: what it already created has to be internal too. A new package
-    # the push did not reach is then reported as not found, in a run that failed anyway.
+    # the push did not reach is then reported as not found, in a run that failed anyway. Not when the
+    # push never started, for example because a package refuses it: then there is nothing to check.
     # After a successful publish it always runs: an empty list (GitHub drops an output it takes for a secret)
     # then fails the check instead of skipping it.
-    if: ${{ !cancelled() && (needs.release-with-tests.result == 'success' || needs.release-with-tests.outputs.packages != '') }}
+    if: ${{ !cancelled() && (needs.release-with-tests.result == 'success' || needs.release-with-tests.outputs.push == 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
