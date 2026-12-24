@@ -70,3 +70,21 @@ jobs:
             echo "::error::The audit should have failed on a High advisory in a production dependency."
             exit 1
           fi
+
+  # TEMPORARY, removed before the review: can a job token read the visibility?
+  visibility-probe:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_OWNER: EasyLife365
+          PACKAGE_TYPE: nuget
+          PACKAGES: EL.Core
+        run: node scripts/check-package-visibility.mjs
