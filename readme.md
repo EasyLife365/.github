@@ -69,7 +69,8 @@ included; a caller with no block needs none.** A reusable workflow's permissions
 the caller's job, and a scope a partial block leaves out makes GitHub refuse the whole run at startup.
 The `_v2` files declare no package token secret, so a caller that passes one does not start.
 `security_gate.yml` and `dependabot_pin_indirect.yml` still declare theirs, unused and optional, so a
-caller that passes it keeps starting. `release_nuget_packages.yml` publishes and keeps its `PACKAGE-TOKEN`.
+caller that passes it keeps starting. `release_nuget_packages.yml` restores and publishes
+with the job's own token too, and declares its old `PACKAGE-TOKEN` the same way (EasyLife365/.github#230).
 
 The `ci_react_*` workflows and `ci_wcag_check.yml` use no package token for their checks, not even the job's
 own: the React library installs public packages only (EasyLife365/.github#221). A dependency from the private
