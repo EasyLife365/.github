@@ -156,7 +156,32 @@ jobs:
             echo "END_OF_PACKAGES"
           } >> "$GITHUB_OUTPUT"
 
-      # Of the script steps, only Restore and this one put the token in env. Code in any step of the job can
+      # The push stops at the first package that refuses this job's token, with the ones before it published.
+      # So ask every package first, and publish nothing when one refuses. The script comes from this file's
+      # own repository and commit, as in the visibility job below.
+      - name: Checkout the check script
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .easylife-workflows
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/check-package-write-access.mjs
+            scripts/lib/package-write-access.mjs
+            scripts/lib/package-visibility.mjs
+            scripts/lib/pipeline-alert.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Check that every package accepts the push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_OWNER: ${{ github.repository_owner }}
+          PACKAGES: ${{ steps.packed.outputs.packages }}
+        run: node .easylife-workflows/scripts/check-package-write-access.mjs
+
+      # Of the script steps, only Restore, the check above and this one put the token in env. Code in any step of the job can
       # still read the job's token.
       - name: Publish packages
         shell: bash
