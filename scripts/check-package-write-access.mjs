@@ -14,7 +14,7 @@
 import { appendFileSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { parsePackages } from './lib/package-visibility.mjs';
-import { describe, errorLines, evaluate, readAccess, summary } from './lib/package-write-access.mjs';
+import { describe, errorLines, evaluate, readAccess, summary, warningLine } from './lib/package-write-access.mjs';
 import { escapeCommandData } from './lib/pipeline-alert.mjs';
 
 function fail(message) {
@@ -42,6 +42,8 @@ async function main() {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary(results));
 
   const verdict = evaluate(results);
+  const warning = warningLine(verdict);
+  if (warning) console.log(`::warning title=Package write access::${escapeCommandData(warning)}`);
   if (!verdict.ok) errorLines(verdict, repository).forEach(fail);
 }
 

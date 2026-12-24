@@ -99,9 +99,11 @@ When *Check that every package accepts the push* fails:
 1. Open each package it names, then *Package settings > Manage Actions access*, and give the repository the
    **Write** role. This needs the Admin role on the package; if you do not see *Package settings*, ask an
    organization owner.
-2. Re-run the failed job. Nothing was published.
+2. Re-run the failed job. No package of the release was published, so there is nothing to delete, and
+   *Package visibility* below does not run.
 
-A package with no version yet is not tested: the push creates it. The npm publishes do not have this check yet.
+A package with no version is not tested: the push creates it. A package the job cannot read looks the same, so
+the check names both in a warning, and such a package can still stop the push halfway. The npm publishes do not have this check yet.
 
 ### Package visibility
 

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { errorLines, evaluate, readAccess, summary } from './package-write-access.mjs';
+import { errorLines, evaluate, readAccess, summary, warningLine } from './package-write-access.mjs';
 
 const answer = (status, body) => ({ ok: status < 300, status, json: async () => body, blob: async () => new Blob(['nupkg']) });
 
@@ -45,10 +45,11 @@ test('403 and 401 mean the package refuses the push', async () => {
   }
 });
 
-test('a package with no version is new and does not stop the release; nothing is pushed for it', async () => {
+test('a package with no version is not tested, does not stop the release and is named in a warning', async () => {
   for (const first of [answer(404), answer(200, [])]) {
     const { result, calls } = await run(first);
-    assert.equal(result.access, 'new');
+    assert.equal(result.access, 'untested');
+    assert.match(warningLine(evaluate([result])), /EL\.Core.*cannot read looks the same/);
     assert.equal(calls.length, 1);
     assert.equal(evaluate([result]).ok, true);
   }
@@ -60,12 +61,29 @@ test('no push without the file of the existing version', async () => {
   assert.equal(calls.some((c) => c.method === 'PUT'), false);
 });
 
-test('any other answer is unknown and stops the release, an accepted push included', async () => {
-  for (const status of [201, 400]) {
-    const { result } = await run(listed, answer(200), answer(status));
-    assert.match(result.error, new RegExp(`answered ${status} to the test push`));
+test('any other answer is unknown and stops the release', async () => {
+  const { result } = await run(listed, answer(200), answer(400));
+  assert.match(result.error, /answered 400 to the test push/);
+  assert.equal(evaluate([result]).ok, false);
+});
+
+test('an accepted test push stops the release and names the version that is back', async () => {
+  const { result } = await run(listed, answer(200), answer(201));
+  const verdict = evaluate([result]);
+  assert.equal(verdict.ok, false);
+  assert.match(errorLines(verdict, 'o/r')[0], /EL\.Core, so its version 5\.66\.1 was published again/);
+});
+
+test('the test push is sent once: a lost answer is unknown, never a pass', async () => {
+  for (const lost of [new Error('reset'), answer(503)]) {
+    const { result, calls } = await run(listed, answer(200), lost, answer(409));
+    assert.equal(calls.length, 3);
     assert.equal(evaluate([result]).ok, false);
   }
+});
+
+test('no warning when every package was tested', () => {
+  assert.equal(warningLine(evaluate([{ name: 'a', access: 'write' }])), undefined);
 });
 
 test('a busy GitHub and a lost connection are tried again, then unknown', async () => {
@@ -81,7 +99,7 @@ test('nothing checked is not a pass', () => {
   assert.equal(evaluate([]).ok, false);
 });
 
-test('the messages name every refused package, the role and the repository, and say nothing was published', () => {
+test('the messages name every refused package, the role and the repository, and say that nothing of the release was published', () => {
   const lines = errorLines(evaluate([
     { name: 'EL.A', url: 'https://a', access: 'refused' },
     { name: 'EL.B', url: 'https://b', access: 'refused' },
@@ -91,8 +109,8 @@ test('the messages name every refused package, the role and the repository, and 
   assert.equal(lines.length, 4);
   assert.match(lines[0], /EL\.A refuses.*https:\/\/a.*give EasyLife365\/EasyLife365-Core the Write role/);
   assert.match(lines[1], /EL\.B refuses/);
-  assert.match(lines[2], /unknown whether EL\.C.*503/);
-  assert.match(lines[3], /Nothing was published/);
+  assert.match(lines[2], /unknown whether EL\.C.*503.*check that EasyLife365\/EasyLife365-Core has the Write role.*organization owner/);
+  assert.match(lines[3], /No package of this release was published/);
 });
 
 test('the summary lists every package', () => {

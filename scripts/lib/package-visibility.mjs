@@ -14,6 +14,10 @@ export const REQUIRED_VISIBILITY = 'internal';
 /** Statuses worth another try: a package just created can answer 404 for a moment. */
 const RETRY_STATUSES = new Set([404, 408, 429, 500, 502, 503, 504]);
 
+export function apiHeaders(token) {
+  return { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+}
+
 /** npm names lose their scope: the packages API knows @easylife365/react as react. */
 export function parsePackages(text, type) {
   const names = String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
@@ -36,7 +40,7 @@ export async function readPackage({ api, server, owner, type, name, token, fetch
     let retry = true;
     try {
       const res = await fetchFn(`${api}/orgs/${owner}/packages/${type}/${encodeURIComponent(name)}`, {
-        headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
+        headers: apiHeaders(token),
         signal: AbortSignal.timeout(15000),
       });
       if (res.ok) {
@@ -62,7 +66,7 @@ export function evaluate(results) {
   return { ok: results.length > 0 && wrong.length === 0 && unread.length === 0, wrong, unread };
 }
 
-const WHO = 'This needs the Admin role on the package: if you do not see Package settings, ask an organization owner.';
+export const WHO = 'This needs the Admin role on the package: if you do not see Package settings, ask an organization owner.';
 const RERUN = 'Then re-run only this failed job; do not publish again.';
 const REPAIR = 'The publish job did not succeed either, so a package may be missing because it was never pushed: delete the pushed packages of this version, then choose Re-run all jobs.';
 
