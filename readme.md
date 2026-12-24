@@ -21,7 +21,7 @@ Every repository calls these rather than copying the steps, so a fix lands once.
 | `ci_wcag_check.yml` | Accessibility check that blocks merge in React Components |
 | `spa_build_v2.yml`, `spa_deploy.yml` | Build and deploy a single-page app |
 | `ci_dotnet.yml`, `ci_dotnet_azure.yml`, `spa_build.yml` | The names that versions released before the `_v2` files call. Do not use them in a new caller; see "Released versions keep calling" below |
-| `release_nuget_packages.yml` | Publish NuGet packages |
+| `release_nuget_packages.yml` | Publish NuGet packages, then check that each one is internal; see "Package visibility" below |
 | `hotfix_branch.yml` | Create `hotfix/vX.Y.N` from the tag that runs on a ring |
 | `azure-storage-sync.yml` | Sync blob storage between rings |
 | `notify_failure.yml` | Post a failed run to the Teams Pipelines channel; see "Pipeline alerts" below |
@@ -86,6 +86,19 @@ feed fails the install with an authentication error; a library that needs one ta
   file), and the run fails through the test jobs.
 - **Publishing.** `ci_react_publish.yml` keeps its `GITHUB_PACKAGE_TOKEN`, and only its publish step reads it.
   The job's own token holds `contents: read` only.
+
+### Package visibility
+
+Every package of the organization is **internal**: the builds above read them with the job's own token, with no
+access granted per package and repository. GitHub may create a new package as private. No publish command sets
+the visibility and there is no API to change it, so `release_nuget_packages.yml` checks it after the push, in
+the job *Package visibility*. When that job fails:
+
+1. Open the package it names, then *Package settings > Change visibility > Internal*.
+2. Re-run **only the failed job**. Publishing again would be refused, because the version exists.
+
+This is needed once per new package: the visibility belongs to the package, not to a version. A package whose
+visibility cannot be read fails the job too. The npm publishes do not have this check yet.
 
 ### Released versions keep calling
 
@@ -661,4 +674,5 @@ Prerequisites, the rules the review applies, and the rollout order are documente
 | `scripts/pr-compliance.mjs` | The deterministic pull request checks run by `pr_compliance.yml` |
 | `scripts/pr-agent-review.mjs` | The agent-review check run by `pr_agent_review.yml` |
 | `scripts/keyvault-references.mjs` | Refreshes and checks the Key Vault references of a ring's apps; wrapped by the action `actions/keyvault-references`. See "Key Vault references after provisioning" |
+| `scripts/check-package-visibility.mjs` | The visibility check after a publish; see "Package visibility" |
 | `scripts/post-deploy-check.mjs` | The check after a deploy run by `post_deploy_check.yml` |

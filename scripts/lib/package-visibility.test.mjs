@@ -1,0 +1,78 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { errorLines, evaluate, parsePackages, readPackage, summary } from './package-visibility.mjs';
+
+const answer = (status, body) => ({ ok: status < 300, status, json: async () => body });
+const read = (answers, extra = {}) => {
+  const calls = [];
+  const waits = [];
+  const fetchFn = async (url) => {
+    calls.push(url);
+    const next = answers[Math.min(calls.length, answers.length) - 1];
+    if (next instanceof Error) throw next;
+    return next;
+  };
+  return readPackage({ api: 'https://api', owner: 'EasyLife365', type: 'nuget', name: 'EL.Core', token: 't', fetchFn, wait: async (ms) => waits.push(ms), ...extra })
+    .then((result) => ({ result, calls, waits }));
+};
+
+test('names: one per line, blank lines and duplicates dropped, npm scope removed', () => {
+  assert.deepEqual(parsePackages('EL.Core\r\n\nEL.Cache\nEL.Core\n', 'nuget'), ['EL.Core', 'EL.Cache']);
+  assert.deepEqual(parsePackages('@easylife365/react', 'npm'), ['react']);
+  assert.deepEqual(parsePackages('', 'nuget'), []);
+});
+
+test('names: anything that could change the request path is refused', () => {
+  for (const bad of ['../orgs', 'EL.Core/versions', 'EL.Core?x=1', '@easylife365/react']) {
+    assert.throws(() => parsePackages(bad, 'nuget'), /Not a package name/);
+  }
+});
+
+test('reads the visibility of a package', async () => {
+  const { result, calls } = await read([answer(200, { visibility: 'internal', html_url: 'https://p' })]);
+  assert.deepEqual(result, { name: 'EL.Core', visibility: 'internal', url: 'https://p' });
+  assert.deepEqual(calls, ['https://api/orgs/EasyLife365/packages/nuget/EL.Core']);
+});
+
+test('a package that is not visible yet is read again', async () => {
+  const { result, waits } = await read([answer(404), new Error('reset'), answer(200, { visibility: 'private', html_url: 'https://p' })]);
+  assert.equal(result.visibility, 'private');
+  assert.deepEqual(waits, [5000, 10000]);
+});
+
+test('a package that stays unreadable is an error, not a pass', async () => {
+  const { result, calls } = await read([answer(404)]);
+  assert.equal(calls.length, 4);
+  assert.match(result.error, /404/);
+  assert.equal(evaluate([result]).ok, false);
+});
+
+test('a refused token is not retried', async () => {
+  const { result, calls } = await read([answer(403)]);
+  assert.equal(calls.length, 1);
+  assert.match(result.error, /403/);
+});
+
+test('an answer without a visibility is an error', async () => {
+  const { result } = await read([answer(200, {})]);
+  assert.match(result.error, /no visibility/);
+});
+
+test('only all internal passes; private, public and nothing checked fail', () => {
+  const ok = { name: 'a', visibility: 'internal', url: 'https://a' };
+  assert.equal(evaluate([ok]).ok, true);
+  assert.equal(evaluate([]).ok, false);
+  for (const visibility of ['private', 'public', 'Internal']) {
+    assert.equal(evaluate([ok, { name: 'b', visibility, url: 'https://b' }]).ok, false);
+  }
+});
+
+test('the message names the package, its page and what to do', () => {
+  const [line, unread] = errorLines(evaluate([{ name: 'EL.New', visibility: 'private', url: 'https://p' }, { name: 'EL.X', error: 'GitHub answered 403' }]));
+  assert.match(line, /EL\.New is private, not internal\. Open https:\/\/p, .*re-run only this failed job/);
+  assert.match(unread, /EL\.X could not be read: GitHub answered 403/);
+});
+
+test('the summary lists every package', () => {
+  assert.match(summary([{ name: 'a', visibility: 'internal' }, { name: 'b', error: 'x' }]), /\| a \| internal \|\n\| b \| not read: x \|/);
+});

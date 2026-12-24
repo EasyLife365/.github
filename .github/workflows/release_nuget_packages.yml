@@ -27,6 +27,8 @@ permissions:
 jobs:
   release-with-tests:
     runs-on: ubuntu-latest
+    outputs:
+      packages: ${{ steps.packed.outputs.packages }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -134,6 +136,26 @@ jobs:
           -p:IncludeSymbols=true
           -p:SymbolPackageFormat=snupkg
 
+      # The names for the visibility job, from the files that are pushed: <package>.<version>.nupkg.
+      - name: List the packages
+        id: packed
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.versionWithoutV }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(nupkgs/*.nupkg)
+          [ "${#files[@]}" -gt 0 ] || { echo "::error::No package was packed. Not publishing."; exit 1; }
+          {
+            echo "packages<<END_OF_PACKAGES"
+            for file in "${files[@]}"; do
+              name="$(basename "$file")"
+              echo "${name%".$VERSION.nupkg"}"
+            done
+            echo "END_OF_PACKAGES"
+          } >> "$GITHUB_OUTPUT"
+
       # Of the script steps, only Restore and this one put the token in env. Code in any step of the job can
       # still read the job's token.
       - name: Publish packages
@@ -145,3 +167,40 @@ jobs:
           --api-key "$NUGET_PUSH_TOKEN"
           --source https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json
           ${{ steps.origin.outputs.skip-duplicate }}
+
+  # Every package of the organization is internal: our builds read them with the job's own token and rely on
+  # it. GitHub may create a new package as private, and neither the push nor an API can set it, so this job
+  # fails and says which package a person has to change, once. A job of its own, because the push cannot be
+  # re-run: the version exists. It runs no code of the calling repository.
+  package-visibility:
+    name: Package visibility
+    needs: release-with-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      # The script comes from this file's own repository and commit, never the caller's:
+      # job.workflow_repository/job.workflow_sha name the reusable workflow (see pr_compliance.yml).
+      - name: Checkout the check script
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .easylife-workflows
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/check-package-visibility.mjs
+            scripts/lib/package-visibility.mjs
+            scripts/lib/pipeline-alert.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Check that every published package is internal
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_OWNER: ${{ github.repository_owner }}
+          PACKAGE_TYPE: nuget
+          PACKAGES: ${{ needs.release-with-tests.outputs.packages }}
+        run: node .easylife-workflows/scripts/check-package-visibility.mjs
