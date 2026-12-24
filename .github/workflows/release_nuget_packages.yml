@@ -99,13 +99,16 @@ jobs:
         with:
           dotnet-version: ${{ inputs.dotnet-version }}
 
+      # Saved by runs of reviewed code only. The same key and prefix are in ci_dotnet*.yml, ci_dotnet_azure*.yml
+      # and release_nuget_packages.yml: change them together, and never save under them from a run that
+      # sets checkout-ref.
       - name: Cache NuGet packages
         uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/*.csproj') }}
           restore-keys: |
-            ${{ runner.os }}-nuget-
+            ${{ runner.os }}-nuget-v2-
 
       - name: Restore
         run: dotnet restore

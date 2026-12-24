@@ -233,6 +233,9 @@ jobs:
        with:
          working-directory: ${{ inputs.app-location }}
          install-command: npm ci --ignore-scripts --allow-git=none
+         # This action always saves what it downloaded. A bump nobody reviewed (checkout-ref) saves under a
+         # name of its own, which no other run restores.
+         cache-key-prefix: ${{ inputs.checkout-ref != '' && 'unreviewed' || 'reviewed' }}
        env:
          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
          NODE_AUTH_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
