@@ -290,7 +290,8 @@ jobs:
             ${{ runner.os }}-nuget-v2-
 
       # checkout-ref is a bump nobody reviewed: it may read the cache and never saves one. GitHub
-      # also gives pull_request_target a read-only cache token: never declare cache-mode: write.
+      # also gives pull_request_target a read-only cache token: never declare cache-mode: write
+      # or write-only.
       - name: Restore cached NuGet packages (read only)
         if: ${{ inputs.checkout-ref != '' }}
         uses: actions/cache/restore@v6
@@ -364,6 +365,9 @@ jobs:
       - name: Setup Node.js environment
         if: ${{ inputs.use-azurite && inputs.run-tests }}
         uses: actions/setup-node@v7
+        with:
+          # Its own npm cache would be saved under a name that does not know checkout-ref.
+          package-manager-cache: false
 
       # apt, not npm: the npm registry install 401s on any caller whose own setup (a prior
       # actions/setup-node with registry-url, or an .npmrc committed for its own package

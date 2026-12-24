@@ -187,6 +187,8 @@ jobs:
          node-version: '24.x'
          registry-url: 'https://npm.pkg.github.com'
          scope: '@easylife365'
+         # Its own npm cache would be saved under a name that does not know checkout-ref.
+         package-manager-cache: false
 
      - name: Install Yarn v1
        if: ${{ inputs.yarn }}
@@ -235,7 +237,7 @@ jobs:
          install-command: npm ci --ignore-scripts --allow-git=none
          # This action always tries to save what it downloaded. For a bump nobody reviewed (checkout-ref)
          # GitHub refuses the save: pull_request_target gets a read-only cache token. The name of its own is
-         # the second layer. Never declare cache-mode: write here or in a caller.
+         # the second layer. Never declare cache-mode: write or write-only here or in a caller.
          cache-key-prefix: ${{ inputs.checkout-ref != '' && 'unreviewed' || 'reviewed' }}
        env:
          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
