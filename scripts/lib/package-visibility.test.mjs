@@ -12,7 +12,7 @@ const read = (answers, extra = {}) => {
     if (next instanceof Error) throw next;
     return next;
   };
-  return readPackage({ api: 'https://api', owner: 'EasyLife365', type: 'nuget', name: 'EL.Core', token: 't', fetchFn, wait: async (ms) => waits.push(ms), ...extra })
+  return readPackage({ api: 'https://api', server: 'https://gh', owner: 'EasyLife365', type: 'nuget', name: 'EL.Core', token: 't', fetchFn, wait: async (ms) => waits.push(ms), ...extra })
     .then((result) => ({ result, calls, waits }));
 };
 
@@ -30,7 +30,7 @@ test('names: anything that could change the request path is refused', () => {
 
 test('reads the visibility of a package', async () => {
   const { result, calls } = await read([answer(200, { visibility: 'internal', html_url: 'https://p' })]);
-  assert.deepEqual(result, { name: 'EL.Core', visibility: 'internal', url: 'https://p' });
+  assert.deepEqual(result, { name: 'EL.Core', url: 'https://gh/orgs/EasyLife365/packages/nuget/package/EL.Core', visibility: 'internal' });
   assert.deepEqual(calls, ['https://api/orgs/EasyLife365/packages/nuget/EL.Core']);
 });
 
@@ -44,6 +44,7 @@ test('a package that stays unreadable is an error, not a pass', async () => {
   const { result, calls } = await read([answer(404)]);
   assert.equal(calls.length, 4);
   assert.match(result.error, /404/);
+  assert.equal(result.url, 'https://gh/orgs/EasyLife365/packages/nuget/package/EL.Core');
   assert.equal(evaluate([result]).ok, false);
 });
 
@@ -68,9 +69,15 @@ test('only all internal passes; private, public and nothing checked fail', () =>
 });
 
 test('the message names the package, its page and what to do', () => {
-  const [line, unread] = errorLines(evaluate([{ name: 'EL.New', visibility: 'private', url: 'https://p' }, { name: 'EL.X', error: 'GitHub answered 403' }]));
-  assert.match(line, /EL\.New is private, not internal\. Open https:\/\/p, .*re-run only this failed job/);
-  assert.match(unread, /EL\.X could not be read: GitHub answered 403/);
+  const [line, unread] = errorLines(evaluate([{ name: 'EL.New', visibility: 'private', url: 'https://p' }, { name: 'EL.X', url: 'https://x', error: 'GitHub answered 403' }]));
+  assert.match(line, /EL\.New is private, not internal\. Open https:\/\/p .*organization owner.*re-run only this failed job; do not publish again/);
+  assert.match(unread, /EL\.X could not be read: GitHub answered 403\. Open https:\/\/x .*re-run only this failed job/);
+});
+
+test('a public package is reported as an exposure, not as a routine change', () => {
+  const [line] = errorLines(evaluate([{ name: 'EL.New', visibility: 'public', url: 'https://p' }]));
+  assert.match(line, /EL\.New is public: anyone can read it.*organization owner now.*https:\/\/p/);
+  assert.doesNotMatch(line, /Change visibility/);
 });
 
 test('the summary lists every package', () => {

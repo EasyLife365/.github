@@ -6,7 +6,7 @@
  *
  * Why it exists: our builds restore the private packages with the job's own token and rely on every
  * package being internal. GitHub may create a new package as private, no publish command sets the
- * visibility, and there is no API to change it, so the release has to say it.
+ * visibility, and there is no API to change it, so the release has to report it.
  */
 
 export const REQUIRED_VISIBILITY = 'internal';
@@ -23,8 +23,14 @@ export function parsePackages(text, type) {
   return [...new Set(names)];
 }
 
-/** One package: { name, visibility, url } or { name, error }. Never throws. */
-export async function readPackage({ api, owner, type, name, token, fetchFn, wait, attempts = 4 }) {
+/** The package's page, known without an answer from the API: a package that cannot be read needs the link most. */
+export function packageUrl({ server, owner, type, name }) {
+  return `${server}/orgs/${owner}/packages/${type}/package/${encodeURIComponent(name)}`;
+}
+
+/** One package: { name, url, visibility } or { name, url, error }. Never throws. */
+export async function readPackage({ api, server, owner, type, name, token, fetchFn, wait, attempts = 4 }) {
+  const url = packageUrl({ server, owner, type, name });
   let error = '';
   for (let attempt = 1; attempt <= attempts; attempt++) {
     let retry = true;
@@ -35,8 +41,8 @@ export async function readPackage({ api, owner, type, name, token, fetchFn, wait
       });
       if (res.ok) {
         const data = await res.json();
-        if (typeof data?.visibility === 'string' && data.visibility) return { name, visibility: data.visibility, url: data.html_url };
-        return { name, error: 'the answer has no visibility' };
+        if (typeof data?.visibility === 'string' && data.visibility) return { name, url, visibility: data.visibility };
+        return { name, url, error: 'the answer has no visibility' };
       }
       error = `GitHub answered ${res.status}`;
       retry = RETRY_STATUSES.has(res.status);
@@ -46,7 +52,7 @@ export async function readPackage({ api, owner, type, name, token, fetchFn, wait
     if (!retry) break;
     if (attempt < attempts) await wait(attempt * 5000);
   }
-  return { name, error };
+  return { name, url, error };
 }
 
 export function evaluate(results) {
@@ -56,10 +62,15 @@ export function evaluate(results) {
   return { ok: results.length > 0 && wrong.length === 0 && unread.length === 0, wrong, unread };
 }
 
+const WHO = 'This needs the Admin role on the package: if you do not see Package settings, ask an organization owner.';
+const RERUN = 'Then re-run only this failed job; do not publish again.';
+
 export function errorLines({ wrong, unread }) {
   return [
-    ...wrong.map((r) => `${r.name} is ${r.visibility}, not ${REQUIRED_VISIBILITY}. Open ${r.url}, choose Package settings > Change visibility > Internal, then re-run only this failed job. This is needed once per package.`),
-    ...unread.map((r) => `The visibility of ${r.name} could not be read: ${r.error}. Check it by hand.`),
+    ...wrong.map((r) => (r.visibility === 'public'
+      ? `${r.name} is public: anyone can read it, and GitHub does not let a public package become private again. Tell an organization owner now, with this link: ${r.url}. Do not publish again.`
+      : `${r.name} is ${r.visibility}, not ${REQUIRED_VISIBILITY}. Open ${r.url} and choose Package settings > Change visibility > Internal. ${WHO} ${RERUN}`)),
+    ...unread.map((r) => `The visibility of ${r.name} could not be read: ${r.error}. Open ${r.url} and, if it is not internal, choose Package settings > Change visibility > Internal. ${WHO} ${RERUN}`),
   ];
 }
 

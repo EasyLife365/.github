@@ -45,7 +45,7 @@ checkouts never persist it.
   that restores runs code nobody reviewed (the packages, and with `checkout-ref` a Dependabot or
   Renovate bump). So those jobs hold no write scope, with two exceptions. `run-tests` in
   `ci_dotnet_azure_v2.yml` holds `id-token: write` for the Azure sign-in, and that file takes no
-  `checkout-ref`. The job of `release_nuget_packages.yml` holds `packages: write` to publish. In `ci_dotnet_v2.yml` and `ci_dotnet_azure_v2.yml` a second job, `publish-test-results`,
+  `checkout-ref`. The publish job of `release_nuget_packages.yml` holds `packages: write` to publish. In `ci_dotnet_v2.yml` and `ci_dotnet_azure_v2.yml` a second job, `publish-test-results`,
   holds `checks: write` and `pull-requests: write`: it downloads the call's TRX files and publishes them,
   and never checks out or runs code. In `security_gate.yml` the secret scan keeps `contents: read`.
 - **No fork code next to the token.** The jobs that check out and restore or install fail in their
@@ -70,7 +70,7 @@ the caller's job, and a scope a partial block leaves out makes GitHub refuse the
 The `_v2` files declare no package token secret, so a caller that passes one does not start.
 `security_gate.yml` and `dependabot_pin_indirect.yml` still declare theirs, unused and optional, so a
 caller that passes it keeps starting. `release_nuget_packages.yml` restores and publishes
-with the job's own token too, and declares its old `PACKAGE-TOKEN` the same way (EasyLife365/.github#230). Its one job restores, builds and packs
+with the job's own token too, and declares its old `PACKAGE-TOKEN` the same way (EasyLife365/.github#230). Its publish job restores, builds and packs
 with a token that can publish, the second exception under *No write scope next to unreviewed code*.
 
 The `ci_react_*` workflows and `ci_wcag_check.yml` use no package token for their checks, not even the job's
@@ -89,16 +89,18 @@ feed fails the install with an authentication error; a library that needs one ta
 
 ### Package visibility
 
-Every package of the organization is **internal**: the builds above read them with the job's own token, with no
+Every package of the organization must be **internal**: the builds above read them with the job's own token, with no
 access granted per package and repository. GitHub may create a new package as private. No publish command sets
 the visibility and there is no API to change it, so `release_nuget_packages.yml` checks it after the push, in
 the job *Package visibility*. When that job fails:
 
-1. Open the package it names, then *Package settings > Change visibility > Internal*.
+1. Open the package it names, then *Package settings > Change visibility > Internal*. This needs the Admin
+   role on the package; if you do not see *Package settings*, ask an organization owner.
 2. Re-run **only the failed job**. Publishing again would be refused, because the version exists.
 
 This is needed once per new package: the visibility belongs to the package, not to a version. A package whose
-visibility cannot be read fails the job too. The npm publishes do not have this check yet.
+visibility cannot be read fails the job too. A **public** package is an exposure: tell an organization owner at
+once, because GitHub does not let a public package become private again. The npm publishes do not have this check yet.
 
 ### Released versions keep calling
 

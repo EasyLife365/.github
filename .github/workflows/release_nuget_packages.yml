@@ -175,6 +175,9 @@ jobs:
   package-visibility:
     name: Package visibility
     needs: release-with-tests
+    # Also after a push that stopped halfway: what it already created has to be internal too. A new package
+    # the push did not reach is then reported as not found, in a run that failed anyway.
+    if: ${{ !cancelled() && needs.release-with-tests.outputs.packages != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
