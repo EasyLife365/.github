@@ -1,5 +1,9 @@
 name: React build
 
+# FOR RELEASED VERSIONS ONLY: a tag keeps calling this name at @main, so never request another permission and
+# never remove an input or the secret ("Released versions keep calling" in the readme). It publishes only with
+# a GITHUB_PACKAGE_TOKEN from the caller. A caller on main uses ci_react_publish_v2.yml.
+
 on:
   workflow_call:
 
@@ -36,7 +40,7 @@ jobs:
       NODE_OPTIONS: --max-old-space-size=4096
       # Non-secret placeholders. Only "Publish packages" has the token that can publish in its environment;
       # the other steps install public packages or run package code (EasyLife365/.github#221). RESIDUAL: all
-      # steps share this job; a separate publish job is tracked in EasyLife365/.github-private#742.
+      # steps share this job; ci_react_publish_v2.yml has a separate publish job.
       # npm and yarn v1 expand ${NODE_AUTH_TOKEN} from the .npmrc setup-node writes on every command, and
       # setup-node hands the value it sees to every later step, so it must see the placeholder.
       GITHUB_PACKAGE_TOKEN: no-package-token-in-this-step

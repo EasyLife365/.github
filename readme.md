@@ -16,11 +16,11 @@ Every repository calls these rather than copying the steps, so a fix lands once.
 |---|---|
 | `ci_dotnet_v2.yml` | Restore, build, and test a .NET solution. Accepts a caller-supplied `checkout-ref` for Dependabot/Renovate PRs; carries no `id-token: write` and no Azure sign-in capability by design |
 | `ci_dotnet_azure_v2.yml` | Same, plus Azure OIDC sign-in for fixtures that resolve `@Microsoft.KeyVault(...)` references. Never accepts `checkout-ref` -- for a repository's trusted (non-Dependabot) PR lane only |
-| `ci_react_build.yml`, `ci_react_unit_tests.yml`, `ci_react_publish.yml`, `ci_react_storybook_tests.yml` | The React library pipeline |
+| `ci_react_build.yml`, `ci_react_unit_tests.yml`, `ci_react_publish_v2.yml`, `ci_react_storybook_tests.yml` | The React library pipeline |
 | `security_gate.yml` | Secret scan, dependency advisories and dependency licence checks for .NET and npm; see "Security gate" below |
 | `ci_wcag_check.yml` | Accessibility check that blocks merge in React Components |
 | `spa_build_v2.yml`, `spa_deploy.yml` | Build and deploy a single-page app |
-| `ci_dotnet.yml`, `ci_dotnet_azure.yml`, `spa_build.yml` | The names that versions released before the `_v2` files call. Do not use them in a new caller; see "Released versions keep calling" below |
+| `ci_dotnet.yml`, `ci_dotnet_azure.yml`, `spa_build.yml`, `ci_react_publish.yml` | The names that versions released before the `_v2` files call. Do not use them in a new caller; see "Released versions keep calling" below |
 | `release_nuget_packages.yml` | Publish NuGet packages, then check that each one is internal; see "Package visibility" below |
 | `hotfix_branch.yml` | Create `hotfix/vX.Y.N` from the tag that runs on a ring |
 | `azure-storage-sync.yml` | Sync blob storage between rings |
@@ -84,8 +84,12 @@ feed fails the install with an authentication error; a library that needs one ta
   that job holds `checks: write` and `pull-requests: write`, and it runs no code of the repository. The check
   is a report: it covers the shards that wrote `junit.xml` (on a re-run, a shard that writes none keeps its older
   file), and the run fails through the test jobs.
-- **Publishing.** `ci_react_publish.yml` keeps its `GITHUB_PACKAGE_TOKEN`, and only its publish step reads it.
-  The job's own token holds `contents: read` only.
+- **Publishing.** `ci_react_publish_v2.yml` publishes with the job's own token. Its publish job is the only one with
+  `packages: write`, and it has no checkout, installs nothing and runs no package script: it publishes the file the
+  build job packed, after comparing its checksum, name and version. The package must give the library's repository the
+  **Write** role (*Package settings > Manage Actions access*); without it the publish answers `403`. The older
+  `ci_react_publish.yml` needs a token from the caller, and the organization has none any more: a hotfix of a library
+  version that still calls it must bring the change of its `build-and-release.yml` along.
 
 ### Package visibility
 
@@ -545,7 +549,7 @@ or Renovate update of dependency files only ("Exempt author"), and an **internal
 on GitHub Packages, `.csproj` and `.props`; on a `hotfix/` base only a higher patch), and every
 `nuget.config` of the base branch, one at the root included, takes `EL.*` from the EasyLife365 feed
 only. `@easylife365/pricing-calculator` is not in it (its own job publishes it). Anything else is
-reviewed. It is a recorded exception (EasyLife365/.github-private#593): `ci_react_publish.yml` and
+reviewed. It is a recorded exception (EasyLife365/.github-private#593): `ci_react_publish_v2.yml` and
 `release_nuget_packages.yml` publish a release version only from a release whose tag commit is on
 `main` or a `hotfix/` branch, decided before any install or build runs. What remains: until the hotfix
 and tag rulesets are active (EasyLife365/.github-private#325), anyone with Write on a library can create
