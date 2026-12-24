@@ -278,9 +278,8 @@ jobs:
         with:
           dotnet-version: ${{ inputs.dotnet-version }}
 
-      # Saved by runs of reviewed code only. The same key and prefix are in ci_dotnet*.yml, ci_dotnet_azure*.yml
-      # and release_nuget_packages.yml: change them together, and never save under them from a run that
-      # sets checkout-ref.
+      # Never saved by a run that sets checkout-ref; a pull_request run saves only in its own scope. The same key and prefix are in
+      # ci_dotnet*.yml, ci_dotnet_azure*.yml and release_nuget_packages.yml: change them together.
       - name: Cache NuGet packages
         if: ${{ inputs.checkout-ref == '' }}
         uses: actions/cache@v6
@@ -290,7 +289,8 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-nuget-v2-
 
-      # checkout-ref is a bump nobody reviewed: it may read the cache and never saves one.
+      # checkout-ref is a bump nobody reviewed: it may read the cache and never saves one. GitHub
+      # also gives pull_request_target a read-only cache token: never declare cache-mode: write.
       - name: Restore cached NuGet packages (read only)
         if: ${{ inputs.checkout-ref != '' }}
         uses: actions/cache/restore@v6

@@ -99,9 +99,8 @@ jobs:
         with:
           dotnet-version: ${{ inputs.dotnet-version }}
 
-      # Saved by runs of reviewed code only. The same key and prefix are in ci_dotnet*.yml, ci_dotnet_azure*.yml
-      # and release_nuget_packages.yml: change them together, and never save under them from a run that
-      # sets checkout-ref.
+      # Never saved by a run that sets checkout-ref; a pull_request run saves only in its own scope. The same key and prefix are in
+      # ci_dotnet*.yml, ci_dotnet_azure*.yml and release_nuget_packages.yml: change them together.
       - name: Cache NuGet packages
         uses: actions/cache@v6
         with:

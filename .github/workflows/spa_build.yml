@@ -233,8 +233,9 @@ jobs:
        with:
          working-directory: ${{ inputs.app-location }}
          install-command: npm ci --ignore-scripts --allow-git=none
-         # This action always saves what it downloaded. A bump nobody reviewed (checkout-ref) saves under a
-         # name of its own, which no other run restores.
+         # This action always tries to save what it downloaded. For a bump nobody reviewed (checkout-ref)
+         # GitHub refuses the save: pull_request_target gets a read-only cache token. The name of its own is
+         # the second layer. Never declare cache-mode: write here or in a caller.
          cache-key-prefix: ${{ inputs.checkout-ref != '' && 'unreviewed' || 'reviewed' }}
        env:
          GITHUB_PACKAGE_TOKEN: ${{ (inputs.checkout-ref != '' && secrets.package-token-readonly) || secrets.package-token }}
