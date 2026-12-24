@@ -40,7 +40,7 @@ jobs:
           # credential is left in .git/config.
           persist-credentials: false
 
-      - uses: EasyLife365/get-version-action@v1.2.2
+      - uses: EasyLife365/get-version-action@v1.2.3
         id: version
 
       # A release version is taken up by consumers without an agent review (pr-agent-review.mjs, internal
