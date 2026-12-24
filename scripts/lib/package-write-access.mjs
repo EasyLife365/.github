@@ -12,7 +12,7 @@
  * Takes its fetch and its wait, so everything is tested without a network.
  */
 
-import { packageUrl } from './package-visibility.mjs';
+import { apiHeaders, packageUrl, WHO } from './package-visibility.mjs';
 
 const RETRY_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 
@@ -33,7 +33,8 @@ async function request(url, options, { fetchFn, wait, attempts = 3 }) {
 }
 
 /**
- * One package: { name, url, access } with access write, refused or new, or { name, url, error }. Never throws.
+ * One package: { name, url, access } with access write, refused, untested or published, or
+ * { name, url, error }. Never throws.
  */
 export async function readAccess({ api, feed, server, owner, name, token, fetchFn, wait }) {
   const url = packageUrl({ server, owner, type: 'nuget', name });
@@ -41,13 +42,14 @@ export async function readAccess({ api, feed, server, owner, name, token, fetchF
   const basic = { Authorization: `Basic ${Buffer.from(`x:${token}`).toString('base64')}` };
   try {
     const list = await request(`${api}/orgs/${owner}/packages/nuget/${encodeURIComponent(name)}/versions?per_page=1`, () => ({
-      headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
+      headers: apiHeaders(token),
     }), net);
-    // Not there yet, or not readable by this token. Neither is a reason to stop: the push creates it or says so.
-    if (list.status === 404) return { name, url, access: 'new' };
+    // A new package, or one this token cannot read: GitHub answers 404 to both, so they cannot be told apart.
+    // A new one must not stop the release, so the caller warns about it instead.
+    if (list.status === 404) return { name, url, access: 'untested' };
     if (!list.ok) return { name, url, error: `its versions could not be read, GitHub answered ${list.status}` };
     const version = (await list.json())?.[0]?.name;
-    if (!version) return { name, url, access: 'new' };
+    if (!version) return { name, url, access: 'untested' };
 
     const file = `${name}.${version}.nupkg`;
     const path = [name, version, file].map(encodeURIComponent).join('/');
@@ -55,13 +57,15 @@ export async function readAccess({ api, feed, server, owner, name, token, fetchF
     if (!download.ok) return { name, url, error: `version ${version} could not be downloaded, GitHub answered ${download.status}` };
     const content = await download.blob();
 
+    // Sent once: were a push accepted and its answer lost, a second one would get the 409 of a good package.
     const push = await request(`${feed}/${owner}/`, () => {
       const body = new FormData();
       body.append('package', content, file);
       return { method: 'PUT', headers: basic, body };
-    }, net);
+    }, { ...net, attempts: 1 });
     if (push.status === 409) return { name, url, access: 'write' };
     if (push.status === 401 || push.status === 403) return { name, url, access: 'refused' };
+    if (push.ok) return { name, url, access: 'published', version };
     return { name, url, error: `GitHub answered ${push.status} to the test push of version ${version}` };
   } catch (e) {
     return { name, url, error: e.message };
@@ -70,19 +74,30 @@ export async function readAccess({ api, feed, server, owner, name, token, fetchF
 
 export function evaluate(results) {
   const refused = results.filter((r) => r.access === 'refused');
+  const published = results.filter((r) => r.access === 'published');
   const unread = results.filter((r) => r.error);
-  return { ok: results.length > 0 && refused.length === 0 && unread.length === 0, refused, unread };
+  const untested = results.filter((r) => r.access === 'untested');
+  const ok = results.length > 0 && refused.length + published.length + unread.length === 0;
+  return { ok, refused, published, unread, untested };
 }
 
-export function errorLines({ refused, unread }, repository) {
+export function errorLines({ refused, published, unread }, repository) {
+  const role = (r) => `Open ${r.url}, choose Package settings > Manage Actions access`;
   return [
-    ...refused.map((r) => `${r.name} refuses a push from ${repository}. Open ${r.url}, choose Package settings > Manage Actions access and give ${repository} the Write role. This needs the Admin role on the package: if you do not see Package settings, ask an organization owner.`),
-    ...unread.map((r) => `It is unknown whether ${r.name} accepts a push: ${r.error}. Re-run the failed job; if it stays, look at Manage Actions access in the Package settings of ${r.url}.`),
-    'Nothing was published. When every package named above is corrected, re-run the failed job.',
+    ...refused.map((r) => `${r.name} refuses a push from ${repository}. ${role(r)} and give ${repository} the Write role. ${WHO}`),
+    ...published.map((r) => `GitHub accepted the test push of ${r.name}, so its version ${r.version} was published again: somebody probably deleted it a moment ago. Open ${r.url} and delete that version again if it should be gone.`),
+    ...unread.map((r) => `It is unknown whether ${r.name} accepts a push: ${r.error}. Re-run the failed job. If it fails again: ${role(r)} and check that ${repository} has the Write role. ${WHO}`),
+    'No package of this release was published. Fix what is named above, then re-run the failed job.',
   ];
 }
 
-const LABELS = { write: 'accepts the push', refused: 'refuses the push', new: 'no version found, not tested' };
+/** The warning for packages the check cannot answer for, or nothing. */
+export function warningLine({ untested }) {
+  if (untested.length === 0) return undefined;
+  return `Not tested, because no version was found: ${untested.map((r) => r.name).join(', ')}. That is expected for a new package. A package that exists but that this job cannot read looks the same, and its push may be refused.`;
+}
+
+const LABELS = { write: 'accepts the push', refused: 'refuses the push', untested: 'not tested: new, or not readable by this job', published: 'accepted the test push: an old version was published again' };
 
 export function describe(result) {
   return result.error ? `unknown: ${result.error}` : LABELS[result.access];

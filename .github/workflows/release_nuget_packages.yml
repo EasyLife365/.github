@@ -29,6 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       packages: ${{ steps.packed.outputs.packages }}
+      push: ${{ steps.push.outcome }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -235,10 +236,11 @@ jobs:
     name: Package visibility
     needs: release-with-tests
     # Also after a push that stopped halfway: what it already created has to be internal too. A new package
-    # the push did not reach is then reported as not found, in a run that failed anyway.
+    # the push did not reach is then reported as not found, in a run that failed anyway. Not when the
+    # push never started, for example because a package refuses it: then there is nothing to check.
     # After a successful publish it always runs: an empty list (GitHub drops an output it takes for a secret)
     # then fails the check instead of skipping it.
-    if: ${{ !cancelled() && (needs.release-with-tests.result == 'success' || needs.release-with-tests.outputs.packages != '') }}
+    if: ${{ !cancelled() && (needs.release-with-tests.result == 'success' || needs.release-with-tests.outputs.push == 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
