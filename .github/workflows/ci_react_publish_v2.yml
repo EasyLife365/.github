@@ -9,9 +9,9 @@ name: React publish
 #   build    contents: read. Installs, tests, builds and packs with the code of every dependency.
 #   publish  packages: write. Publishes the packed file: no checkout, no install, no package script.
 #
-# A CALLER MUST GRANT contents: read AND packages: write, or have no permissions block at all. Never add a
-# permission to this file once a released tag calls it: add ci_react_publish_v3.yml ("Released versions
-# keep calling" in the readme).
+# A CALLER MUST GRANT contents: read AND packages: write in its own permissions block. Never
+# add a permission to this file once a released tag calls it: add ci_react_publish_v3.yml ("Released
+# versions keep calling" in the readme).
 #
 # The package itself must give the calling repository the Write role (package settings, Manage Actions
 # access). Without it the publish answers 403 and nothing is published.
@@ -43,14 +43,10 @@ jobs:
           fetch-tags: true
           persist-credentials: false
 
-      - uses: EasyLife365/get-version-action@v1.2.2
-        id: version
-
       - name: Check what may be published
         id: check
         shell: bash
         env:
-          VERSION: ${{ steps.version.outputs.versionWithoutV }}
           EL_EVENT_NAME: ${{ github.event_name }}
           EL_REF_TYPE: ${{ github.ref_type }}
           EL_REF_NAME: ${{ github.ref_name }}
@@ -63,13 +59,13 @@ jobs:
           version_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
           name_re='^@easylife365/[a-z0-9._-]+$'
 
+          if [[ "$EL_EVENT_NAME" != release || "$EL_REF_TYPE" != tag || "$EL_REF_NAME" != v* ]]; then
+            fail "A version is published by a GitHub release of its vX.Y.Z tag; this run is event '$EL_EVENT_NAME', $EL_REF_TYPE '$EL_REF_NAME'."
+          fi
+          VERSION="${EL_REF_NAME#v}"
           [[ "$VERSION" =~ $version_re ]] || fail "Version '$VERSION' is not MAJOR.MINOR.PATCH[-prerelease]."
           name="$(jq -r .name package.json)"
           [[ "$name" =~ $name_re ]] || fail "Package name '$name' is not an @easylife365/ package name."
-
-          if [[ "$EL_EVENT_NAME" != release || "$EL_REF_TYPE" != tag || "$EL_REF_NAME" != "v$VERSION" ]]; then
-            fail "A version is published by a GitHub release of its tag (event release, tag v$VERSION); this run is event '$EL_EVENT_NAME', $EL_REF_TYPE '$EL_REF_NAME'."
-          fi
 
           if [[ "$VERSION" != *-* ]]; then
             reviewed=false
@@ -142,6 +138,8 @@ jobs:
           name: npm-package
           path: ${{ runner.temp }}/npm-package/package.tgz
           if-no-files-found: error
+          # Re-running all jobs after a refused publish uploads it again.
+          overwrite: true
           retention-days: 7
 
   publish:
@@ -164,6 +162,41 @@ jobs:
           # Without a checkout there is no lock file to cache by.
           package-manager-cache: false
 
+      # Third-party code ran in the build job, and npm takes settings from the packed package.json. So it is
+      # read here exactly as npm publish reads it (npm's own pacote), in a step without the token, and only
+      # the expected name and version and a plain registry entry are accepted.
+      - name: Check the packed file
+        shell: bash
+        env:
+          PKG_NAME: ${{ needs.version.outputs.name }}
+          PKG_VERSION: ${{ needs.version.outputs.version }}
+          PKG_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          file=./npm-package/package.tgz
+          if ! sha256sum --check --status <<< "$PKG_SHA256  $file"; then
+            echo "::error::The downloaded package is not the one the build job packed. Not publishing."
+            exit 1
+          fi
+          node - "$file" "$PKG_NAME" "$PKG_VERSION" <<'JS'
+          const { execFileSync } = require('child_process');
+          const path = require('path');
+          const [file, name, version] = process.argv.slice(2);
+          const npmRoot = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim();
+          const pacote = require(path.join(npmRoot, 'npm/node_modules/pacote'));
+          const refuse = (why) => {
+            console.log('::error::' + why.replace(/[\x00-\x1f\x7f]/g, '') + ' Not publishing.');
+            process.exit(1);
+          };
+          pacote.manifest('file:' + path.resolve(file), { fullMetadata: true, fullReadJson: true }).then((m) => {
+            if (m.name !== name || m.version !== version) refuse(`The packed package is '${m.name}' '${m.version}', but ${name} ${version} is being published.`);
+            if (m.tag !== undefined) refuse('The packed package.json has a "tag".');
+            const extra = Object.keys(m.publishConfig ?? {}).filter((key) => key !== 'registry');
+            if (extra.length) refuse(`The packed package.json has publishConfig settings other than registry: ${extra.join(', ')}.`);
+            console.log(`Packed package accepted: ${name} ${version}.`);
+          }).catch((error) => refuse(`The packed package cannot be read: ${error.message}`));
+          JS
+
       # Which npm dist-tag a version is published under. npm 11 refuses a version below the highest released
       # one, and a pre-release, without --tag (npm/cli#7939, npm/cli#7910). A hotfix of an older line gets
       # `maint-<MAJOR>.<MINOR>`, so it never becomes `latest`:
@@ -178,15 +211,13 @@ jobs:
       # fails for any other reason fails the job: nothing is published under a guessed tag. The comparison
       # is dependency-free and follows SemVer 2.0.0 section 11; the version job validated the version.
       #
-      # The packed file was built with third-party code, so only its bytes are used: --ignore-scripts runs
-      # nothing from it, and the tag and the registry are given on the command line, where they win over
-      # a publishConfig in its package.json.
+      # --ignore-scripts runs nothing from the packed file. The tag and the registry are always given on the
+      # command line.
       - name: Publish the package
         shell: bash
         env:
           PKG_NAME: ${{ needs.version.outputs.name }}
           PKG_VERSION: ${{ needs.version.outputs.version }}
-          PKG_SHA256: ${{ needs.build.outputs.sha256 }}
           NODE_AUTH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -195,18 +226,7 @@ jobs:
           clean() { printf '%s' "$1" | tr -d '\000-\037\177'; }
           fail() { echo "::error::$(clean "$1") Not publishing."; exit 1; }
 
-          registry='https://npm.pkg.github.com'
-          file=./npm-package/package.tgz
           version_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
-
-          actual_sha="$(sha256sum "$file" | cut -d' ' -f1)"
-          [ "$actual_sha" = "$PKG_SHA256" ] || fail "The downloaded package has checksum '$actual_sha', but the build job packed '$PKG_SHA256'."
-          manifest="$(tar -xzOf "$file" package/package.json)"
-          actual_name="$(jq -r .name <<< "$manifest")"
-          actual_version="$(jq -r .version <<< "$manifest")"
-          if [ "$actual_name" != "$PKG_NAME" ] || [ "$actual_version" != "$PKG_VERSION" ]; then
-            fail "The packed package is '$actual_name' '$actual_version', but $PKG_NAME $PKG_VERSION is being published."
-          fi
 
           core="${PKG_VERSION%%-*}"
           line="${core%.*}"
@@ -270,7 +290,7 @@ jobs:
             *) fail "Unexpected comparison result '$result'." ;;
           esac
 
-          npm publish "$file" --ignore-scripts --tag "$tag" "--@easylife365:registry=$registry"
+          npm publish ./npm-package/package.tgz --ignore-scripts --tag "$tag" "--@easylife365:registry=https://npm.pkg.github.com"
 
           {
             echo "### npm publish"

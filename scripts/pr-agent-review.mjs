@@ -238,7 +238,7 @@ const statusSha = mergeGroupSha || headSha;
 
 // A pull request that only moves @easylife365/* or EL.* versions up to a plain X.Y.Z needs no agent
 // review, whoever wrote it (EasyLife365/.github-private#593, a recorded exception to "an agent review on
-// every pull request"): the shared publish workflows (ci_react_publish.yml, release_nuget_packages.yml)
+// every pull request"): the shared publish workflows (ci_react_publish_v2.yml, release_nuget_packages.yml)
 // publish a release version only from a release whose tag commit is on main or a hotfix/ branch, and
 // isInternalBumpOnly judges every changed line, so nothing else can ride along. On a hotfix/ base only a
 // higher patch of the same MAJOR.MINOR passes. It runs before the draft check so a draft says so too: the
