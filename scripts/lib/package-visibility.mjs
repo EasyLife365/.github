@@ -64,13 +64,15 @@ export function evaluate(results) {
 
 const WHO = 'This needs the Admin role on the package: if you do not see Package settings, ask an organization owner.';
 const RERUN = 'Then re-run only this failed job; do not publish again.';
+const REPAIR = 'The publish job did not succeed either, so a package may be missing because it was never pushed: delete the pushed packages of this version, then choose Re-run all jobs.';
 
-export function errorLines({ wrong, unread }) {
+export function errorLines({ wrong, unread }, published = true) {
+  const next = published ? RERUN : REPAIR;
   return [
     ...wrong.map((r) => (r.visibility === 'public'
       ? `${r.name} is public: anyone can read it, and GitHub does not let a public package become private again. Tell an organization owner now, with this link: ${r.url}. Do not publish again.`
-      : `${r.name} is ${r.visibility}, not ${REQUIRED_VISIBILITY}. Open ${r.url} and choose Package settings > Change visibility > Internal. ${WHO} ${RERUN}`)),
-    ...unread.map((r) => `The visibility of ${r.name} could not be read: ${r.error}. Open ${r.url} and, if it is not internal, choose Package settings > Change visibility > Internal. ${WHO} ${RERUN}`),
+      : `${r.name} is ${r.visibility}, not ${REQUIRED_VISIBILITY}. Open ${r.url} and choose Package settings > Change visibility > Internal. ${WHO} ${next}`)),
+    ...unread.map((r) => `The visibility of ${r.name} could not be read: ${r.error}. Open ${r.url} and, if it is not internal, choose Package settings > Change visibility > Internal. ${WHO} ${next}`),
   ];
 }
 

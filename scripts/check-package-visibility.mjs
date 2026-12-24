@@ -8,6 +8,7 @@
  *   PACKAGE_OWNER   the organization
  *   PACKAGE_TYPE    nuget or npm
  *   PACKAGES        the package names, one per line
+ *   PUBLISH_RESULT  the result of the publish job; anything but success changes the advice
  */
 
 import { appendFileSync } from 'node:fs';
@@ -20,7 +21,7 @@ function fail(message) {
   process.exitCode = 1;
 }
 
-const { GH_TOKEN: token, PACKAGE_OWNER: owner, PACKAGE_TYPE: type, PACKAGES } = process.env;
+const { GH_TOKEN: token, PACKAGE_OWNER: owner, PACKAGE_TYPE: type, PACKAGES, PUBLISH_RESULT } = process.env;
 const api = process.env.GITHUB_API_URL || 'https://api.github.com';
 const server = process.env.GITHUB_SERVER_URL || 'https://github.com';
 
@@ -40,7 +41,7 @@ async function main() {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary(results));
 
   const verdict = evaluate(results);
-  if (!verdict.ok) errorLines(verdict).forEach(fail);
+  if (!verdict.ok) errorLines(verdict, PUBLISH_RESULT === 'success').forEach(fail);
 }
 
 main().catch((e) => fail(e.message));

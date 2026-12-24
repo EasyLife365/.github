@@ -177,7 +177,9 @@ jobs:
     needs: release-with-tests
     # Also after a push that stopped halfway: what it already created has to be internal too. A new package
     # the push did not reach is then reported as not found, in a run that failed anyway.
-    if: ${{ !cancelled() && needs.release-with-tests.outputs.packages != '' }}
+    # After a successful publish it always runs: an empty list (GitHub drops an output it takes for a secret)
+    # then fails the check instead of skipping it.
+    if: ${{ !cancelled() && (needs.release-with-tests.result == 'success' || needs.release-with-tests.outputs.packages != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -206,4 +208,5 @@ jobs:
           PACKAGE_OWNER: ${{ github.repository_owner }}
           PACKAGE_TYPE: nuget
           PACKAGES: ${{ needs.release-with-tests.outputs.packages }}
+          PUBLISH_RESULT: ${{ needs.release-with-tests.result }}
         run: node .easylife-workflows/scripts/check-package-visibility.mjs

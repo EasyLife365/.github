@@ -83,3 +83,13 @@ test('a public package is reported as an exposure, not as a routine change', () 
 test('the summary lists every package', () => {
   assert.match(summary([{ name: 'a', visibility: 'internal' }, { name: 'b', error: 'x' }]), /\| a \| internal \|\n\| b \| not read: x \|/);
 });
+
+test('after a publish that did not succeed, the advice is to repair the publish, not to re-run this job', () => {
+  const verdict = evaluate([{ name: 'EL.New', url: 'https://p', visibility: 'private' }, { name: 'EL.X', url: 'https://x', error: 'GitHub answered 404' }]);
+  const lines = errorLines(verdict, false);
+  assert.equal(lines.length, 2);
+  for (const line of lines) {
+    assert.match(line, /delete the pushed packages of this version, then choose Re-run all jobs/);
+    assert.doesNotMatch(line, /only this failed job/);
+  }
+});

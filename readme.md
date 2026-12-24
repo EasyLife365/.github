@@ -98,6 +98,9 @@ the job *Package visibility*. When that job fails:
    role on the package; if you do not see *Package settings*, ask an organization owner.
 2. Re-run **only the failed job**. Publishing again would be refused, because the version exists.
 
+When the publish job failed too, the push stopped halfway: delete the pushed packages of that version, then
+choose *Re-run all jobs*. A package the push never reached shows up as not found until then.
+
 This is needed once per new package: the visibility belongs to the package, not to a version. A package whose
 visibility cannot be read fails the job too. A **public** package is an exposure: tell an organization owner at
 once, because GitHub does not let a public package become private again. The npm publishes do not have this check yet.
