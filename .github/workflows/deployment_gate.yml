@@ -1,0 +1,105 @@
+name: Deployment gate
+
+# The first job of a product deployment (EasyLife365/Operations#772). Every job that deploys needs it, so:
+#
+#   one approval    approval-environment names an environment with required reviewers. The run asks once, here,
+#                   and the jobs behind it use the environment of the ring, which asks nobody.
+#   no test reruns  require-green-ci stops a deployment whose tag has no green CI run, so the ring builds do not
+#                   run the test suites again. A CI run that is still going is waited for.
+#   one build       run-id is the CI run that still holds the backend package of this commit, or empty: then the
+#                   deployment builds the package itself.
+#
+# Usage:
+#
+#   gate:
+#     name: Gate
+#     permissions: { actions: read, contents: read }
+#     uses: EasyLife365/.github/.github/workflows/deployment_gate.yml@main
+#     with:
+#       approval-environment: Deployment Approval
+#       require-green-ci: true
+#       package-artifacts: engine-artifact
+#
+# The approval protects the ring only while nothing else can reach the ring's environment: that environment must
+# accept release tags only, a tag ruleset must limit who creates them, and every workflow of those tags that names
+# the environment must have this gate in front of it.
+
+on:
+  workflow_call:
+    inputs:
+      approval-environment:
+        description: The environment whose reviewers approve this run. Empty asks nobody (Development).
+        required: false
+        type: string
+        default: ''
+      require-green-ci:
+        description: Stop the deployment when the CI run of the tag is missing or not green
+        required: false
+        type: boolean
+        default: false
+      ci-workflow:
+        description: The file name of the CI workflow that runs on the push of a release tag
+        required: false
+        type: string
+        default: ci.yml
+      package-artifacts:
+        description: The artifacts of the backend package, separated by spaces, commas or line breaks. Empty means nothing is reused.
+        required: false
+        type: string
+        default: ''
+    outputs:
+      run-id:
+        description: The CI run that holds the backend package of this commit, or empty when it must be built
+        value: ${{ jobs.check.outputs.run-id }}
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run-id: ${{ steps.gate.outputs.run-id }}
+    steps:
+      - name: Checkout the gate script
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/deployment-gate.mjs
+            scripts/lib/deployment-gate.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Check the CI run and the approval environment
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+          CI_WORKFLOW: ${{ inputs.ci-workflow }}
+          REQUIRE_GREEN_CI: ${{ inputs.require-green-ci }}
+          PACKAGE_ARTIFACTS: ${{ inputs.package-artifacts }}
+          APPROVAL_ENVIRONMENT: ${{ inputs.approval-environment }}
+        run: node scripts/deployment-gate.mjs
+
+  approve:
+    name: Approve
+    needs: check
+    if: ${{ inputs.approval-environment != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    environment:
+      name: ${{ inputs.approval-environment }}
+      # The approval is not a deployment: without this GitHub would record one for the gate itself.
+      deployment: false
+    steps:
+      - name: Approved
+        run: echo "Approved. The rest of this run asks nobody again."

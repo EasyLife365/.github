@@ -1,0 +1,63 @@
+/**
+ * The decisions of the deployment gate (EasyLife365/Operations#772), without any I/O so they can be tested.
+ * scripts/deployment-gate.mjs reads GitHub and calls these; .github/workflows/deployment_gate.yml runs it.
+ */
+
+/** Names split on spaces, commas and line breaks. */
+export const parseNames = (value) => (value ?? '').split(/[\s,]+/).filter(Boolean);
+
+/**
+ * The CI runs that speak for this deployment: the push of exactly this ref, at exactly this commit, by the
+ * CI workflow itself. A pull request run is never one of them: a pull_request_target run carries the
+ * commit of the base branch while it built the code of the pull request.
+ */
+export function runsOf(runs, { sha, refName, workflowPath, repository }) {
+  return (runs ?? [])
+    .filter(
+      (run) =>
+        run.event === 'push' &&
+        run.head_sha === sha &&
+        run.head_branch === refName &&
+        run.path?.split('@')[0] === workflowPath &&
+        run.head_repository?.full_name === repository,
+    )
+    .sort((a, b) => b.run_number - a.run_number);
+}
+
+/** What the newest of those runs says: green, running, failed or missing. */
+export function ciState(runs) {
+  const [newest] = runs;
+  if (!newest) return { state: 'missing' };
+  if (newest.status !== 'completed') return { state: 'running', run: newest };
+  return { state: newest.conclusion === 'success' ? 'green' : 'failed', run: newest };
+}
+
+/** True when the run still has every wanted artifact, so a deployment can take the package from it. */
+export function hasArtifacts(artifacts, names, sha) {
+  if (names.length === 0) return false;
+  return names.every((name) =>
+    (artifacts ?? []).some(
+      (artifact) => artifact.name === name && !artifact.expired && artifact.workflow_run?.head_sha === sha,
+    ),
+  );
+}
+
+/** Why an environment is not an approval gate, or an empty string when it is one. */
+export function approvalProblem(name, environment) {
+  const rule = (environment?.protection_rules ?? []).find((entry) => entry.type === 'required_reviewers');
+  if (!rule?.reviewers?.length) return `The environment "${name}" has no required reviewers.`;
+  if (environment.can_admins_bypass !== false) {
+    return `The environment "${name}" lets administrators skip the approval, or GitHub did not say whether it does.`;
+  }
+  return '';
+}
+
+/** What a deployment that requires a green CI run is told when there is none. */
+export function ciProblem({ state, run }, { refName, workflowPath }) {
+  const fix = 'Run the CI of the tag again, or deploy a tag whose CI is green.';
+  if (state === 'missing') {
+    return `No CI run (${workflowPath}) was found for the push of ${refName}. Only a release tag that ran its CI can be deployed to this ring.`;
+  }
+  if (state === 'running') return `The CI of ${refName} is still running: ${run.html_url}. Start the deployment again when it is green.`;
+  return `The CI of ${refName} ended with "${run.conclusion}": ${run.html_url}. ${fix}`;
+}

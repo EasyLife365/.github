@@ -20,6 +20,8 @@ Every repository calls these rather than copying the steps, so a fix lands once.
 | `security_gate.yml` | Secret scan, dependency advisories and dependency licence checks for .NET and npm; see "Security gate" below |
 | `ci_wcag_check.yml` | Accessibility check that blocks merge in React Components |
 | `spa_build_v2.yml`, `spa_deploy.yml` | Build and deploy a single-page app |
+| `spa_deploy_v2.yml` | Deploy a single-page app to its primary and secondary Static Web App in one job, with the files of earlier builds when a storage container is given |
+| `deployment_gate.yml` | First job of a deployment: one approval for the whole run, a green CI run of the tag, and the backend package that run built |
 | `ci_dotnet.yml`, `ci_dotnet_azure.yml`, `spa_build.yml`, `ci_react_publish.yml` | The names that versions released before the `_v2` files call. Do not use them in a new caller; see "Released versions keep calling" below |
 | `release_nuget_packages.yml` | Publish NuGet packages, then check that each one is internal; see "Package visibility" below |
 | `hotfix_branch.yml` | Create `hotfix/vX.Y.N` from the tag that runs on a ring |
