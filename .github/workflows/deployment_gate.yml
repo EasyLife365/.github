@@ -26,7 +26,8 @@ name: Deployment gate
 #
 # RE-RUNS. "Re-run failed jobs", or a re-run of one job, keeps the result of a gate that passed, for 30 days. So every
 # job that reaches a ring compares approved-attempt as above: only "Re-run all jobs" deploys, after a new approval.
-# GitHub shows the refused jobs as skipped and the run as green, so the caller ends with a job that fails then.
+# GitHub shows the refused jobs as skipped and the run as green, so the caller ends with a job that fails then. After a
+# re-run of one job GitHub does not start that job, so there the skipped jobs are the only sign.
 #
 # The approval protects the ring only while nothing else can reach the ring's environment: that environment must
 # accept release tags only, a tag ruleset must limit who creates them, and every workflow of those tags that names
