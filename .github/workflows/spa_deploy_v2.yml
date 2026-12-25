@@ -54,7 +54,6 @@ permissions:
 
 env:
   CI: false
-  SWA_CLI_VERSION: 2.0.10
 
 jobs:
   deploy:
@@ -69,13 +68,29 @@ jobs:
           name: ${{ inputs.app-artifact }}
           path: ./app
 
+      # Every package pinned by tools/swa-cli/package-lock.json, no install scripts, and before the sign-in.
+      - name: Get the Static Web Apps CLI
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+          sparse-checkout: tools/swa-cli
+
+      - name: Install the Static Web Apps CLI
+        working-directory: tooling/tools/swa-cli
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+
       - uses: azure/login@v3
         with:
           client-id: ${{ vars.AADAPPID }}
           tenant-id: ${{ vars.TENANTID }}
           subscription-id: ${{ vars.SUBSCRIPTIONID }}
 
-      # A token of one hour for this one container. The CLI signs it with the account key it looks up itself, the
+      # A token of 30 minutes for this one container. The CLI signs it with the account key it looks up itself, the
       # same access azure-storage-sync.yml uses, so the identity needs no extra role.
       - name: Get access to the files of earlier builds
         id: storage
@@ -85,11 +100,15 @@ jobs:
           CONTAINER: ${{ inputs.azure-storage-folder }}
         run: |
           set -euo pipefail
-          expiry=$(date -u -d '1 hour' '+%Y-%m-%dT%H:%MZ')
+          expiry=$(date -u -d '30 minutes' '+%Y-%m-%dT%H:%MZ')
           sas=$(az storage container generate-sas --account-name "$ACCOUNT" --name "$CONTAINER" \
             --permissions rwdl --expiry "$expiry" --https-only --only-show-errors -o tsv)
           [ -n "$sas" ] || { echo "::error::No access token for $ACCOUNT/$CONTAINER"; exit 1; }
           echo "::add-mask::$sas"
+          # The signature on its own as well, in case a tool prints the parts of the address.
+          signature=$(tr '&' '\n' <<< "$sas" | sed -n 's/^sig=//p')
+          echo "::add-mask::$signature"
+          echo "::add-mask::$(node -p 'decodeURIComponent(process.argv[1])' "$signature")"
           echo "sas=$sas" >> "$GITHUB_OUTPUT"
 
       - name: Add the files of earlier builds
@@ -113,10 +132,6 @@ jobs:
           echo "This build: $(find app -type f | wc -l) files. With earlier builds: $(find merged -type f | wc -l) files, $(du -sh merged | cut -f1)."
           rm -rf app
           mv merged app
-
-      - name: Install the Static Web Apps CLI
-        working-directory: ${{ runner.temp }}
-        run: npm install --global --no-audit --no-fund "@azure/static-web-apps-cli@$SWA_CLI_VERSION"
 
       - name: Deploy
         env:

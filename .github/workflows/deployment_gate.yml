@@ -20,6 +20,14 @@ name: Deployment gate
 #       require-green-ci: true
 #       package-artifacts: engine-artifact
 #
+#   deploy:
+#     needs: [gate, build]
+#     if: ${{ needs.gate.outputs.approved-attempt == github.run_attempt }}
+#
+# RE-RUNS. "Re-run failed jobs", or a re-run of one job, keeps the result of a gate that passed, for 30 days. So every
+# job that reaches a ring compares approved-attempt as above: only "Re-run all jobs" deploys, after a new approval.
+# GitHub shows the refused jobs as skipped and the run as green, so the caller ends with a job that fails then.
+#
 # The approval protects the ring only while nothing else can reach the ring's environment: that environment must
 # accept release tags only, a tag ruleset must limit who creates them, and every workflow of those tags that names
 # the environment must have this gate in front of it.
@@ -51,6 +59,10 @@ on:
       run-id:
         description: The CI run that holds the backend package of this commit, or empty when it must be built
         value: ${{ jobs.check.outputs.run-id }}
+      approved-attempt:
+        description: The run attempt this gate passed in. A job that reaches a ring refuses every other attempt.
+        # From the approval itself when there is one: a rejected approval that is asked again passes in a later attempt.
+        value: ${{ jobs.approve.outputs.attempt || jobs.check.outputs.attempt }}
 
 permissions: {}
 
@@ -64,6 +76,7 @@ jobs:
       contents: read
     outputs:
       run-id: ${{ steps.gate.outputs.run-id }}
+      attempt: ${{ steps.gate.outputs.attempt }}
     steps:
       - name: Checkout the gate script
         uses: actions/checkout@v7
@@ -96,10 +109,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
+    outputs:
+      attempt: ${{ steps.approved.outputs.attempt }}
     environment:
       name: ${{ inputs.approval-environment }}
       # The approval is not a deployment: without this GitHub would record one for the gate itself.
       deployment: false
     steps:
       - name: Approved
-        run: echo "Approved. The rest of this run asks nobody again."
+        id: approved
+        run: |
+          echo "attempt=${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+          echo "Approved for attempt ${GITHUB_RUN_ATTEMPT} of this run."

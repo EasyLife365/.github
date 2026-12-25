@@ -32,22 +32,27 @@ export function ciState(runs) {
   return { state: newest.conclusion === 'success' ? 'green' : 'failed', run: newest };
 }
 
-/** True when the run still has every wanted artifact, so a deployment can take the package from it. */
-export function hasArtifacts(artifacts, names, sha) {
+/**
+ * True when the run still has every wanted artifact, so a deployment can take the package from it. A day of
+ * remaining life is needed: the deployment can wait for its approval first.
+ */
+export function hasArtifacts(artifacts, names, sha, now = Date.now()) {
+  const lasts = (artifact) => !artifact.expires_at || Date.parse(artifact.expires_at) > now + 24 * 3600_000;
   if (names.length === 0) return false;
   return names.every((name) =>
     (artifacts ?? []).some(
-      (artifact) => artifact.name === name && !artifact.expired && artifact.workflow_run?.head_sha === sha,
+      (artifact) => artifact.name === name && !artifact.expired && lasts(artifact) && artifact.workflow_run?.head_sha === sha,
     ),
   );
 }
 
 /** Why an environment is not an approval gate, or an empty string when it is one. */
 export function approvalProblem(name, environment) {
+  const fix = 'Ask an administrator of the repository to correct it.';
   const rule = (environment?.protection_rules ?? []).find((entry) => entry.type === 'required_reviewers');
-  if (!rule?.reviewers?.length) return `The environment "${name}" has no required reviewers.`;
+  if (!rule?.reviewers?.length) return `The environment "${name}" has no required reviewers. ${fix}`;
   if (environment.can_admins_bypass !== false) {
-    return `The environment "${name}" lets administrators skip the approval, or GitHub did not say whether it does.`;
+    return `The environment "${name}" lets administrators skip the approval, or GitHub did not say whether it does. ${fix}`;
   }
   return '';
 }
