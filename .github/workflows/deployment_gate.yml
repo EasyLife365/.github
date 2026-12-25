@@ -1,0 +1,125 @@
+name: Deployment gate
+
+# The first job of a product deployment (EasyLife365/Operations#772). Every job that deploys needs it, so:
+#
+#   one approval    approval-environment names an environment with required reviewers. The run asks once, here,
+#                   and the jobs behind it use the environment of the ring, which asks nobody.
+#   no test reruns  require-green-ci stops a deployment whose tag has no green CI run, so the ring builds do not
+#                   run the test suites again. A CI run that is still going is waited for.
+#   one build       run-id is the CI run that still holds the backend package of this commit, or empty: then the
+#                   deployment builds the package itself.
+#
+# Usage:
+#
+#   gate:
+#     name: Gate
+#     permissions: { actions: read, contents: read }
+#     uses: EasyLife365/.github/.github/workflows/deployment_gate.yml@main
+#     with:
+#       approval-environment: Deployment Approval
+#       require-green-ci: true
+#       package-artifacts: engine-artifact
+#
+#   deploy:
+#     needs: [gate, build]
+#     if: ${{ needs.gate.outputs.approved-attempt == github.run_attempt }}
+#
+# RE-RUNS. "Re-run failed jobs", or a re-run of one job, keeps the result of a gate that passed, for 30 days. So every
+# job behind an approval compares approved-attempt as above: only "Re-run all jobs" deploys, after a new approval.
+# GitHub shows the refused jobs as skipped and the run as green, so the caller ends with a job that fails then. After a
+# re-run of one job GitHub does not start that job, so there the skipped jobs are the only sign.
+#
+# The approval protects the ring only while nothing else can reach the ring's environment: that environment must
+# accept release tags only, a tag ruleset must limit who creates them, and every workflow of those tags that names
+# the environment must have this gate in front of it.
+
+on:
+  workflow_call:
+    inputs:
+      approval-environment:
+        description: The environment whose reviewers approve this run. Empty asks nobody (Development).
+        required: false
+        type: string
+        default: ''
+      require-green-ci:
+        description: Stop the deployment when the CI run of the tag is missing or not green
+        required: false
+        type: boolean
+        default: false
+      ci-workflow:
+        description: The file name of the CI workflow that runs on the push of a release tag
+        required: false
+        type: string
+        default: ci.yml
+      package-artifacts:
+        description: The artifacts of the backend package, separated by spaces, commas or line breaks. Empty means nothing is reused.
+        required: false
+        type: string
+        default: ''
+    outputs:
+      run-id:
+        description: The CI run that holds the backend package of this commit, or empty when it must be built
+        value: ${{ jobs.check.outputs.run-id }}
+      approved-attempt:
+        description: The run attempt this gate passed in. A job that reaches a ring refuses every other attempt.
+        # From the approval itself when the caller asks for one: a rejected approval that is asked again passes in a later
+        # attempt, and while nobody approved it is empty, which no attempt equals.
+        value: ${{ inputs.approval-environment == '' && jobs.check.outputs.attempt || jobs.approve.outputs.attempt }}
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run-id: ${{ steps.gate.outputs.run-id }}
+      attempt: ${{ steps.gate.outputs.attempt }}
+    steps:
+      - name: Checkout the gate script
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/deployment-gate.mjs
+            scripts/lib/deployment-gate.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Check the CI run and the approval environment
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+          CI_WORKFLOW: ${{ inputs.ci-workflow }}
+          REQUIRE_GREEN_CI: ${{ inputs.require-green-ci }}
+          PACKAGE_ARTIFACTS: ${{ inputs.package-artifacts }}
+          APPROVAL_ENVIRONMENT: ${{ inputs.approval-environment }}
+        run: node scripts/deployment-gate.mjs
+
+  approve:
+    name: Approve
+    needs: check
+    if: ${{ inputs.approval-environment != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      attempt: ${{ steps.approved.outputs.attempt }}
+    environment:
+      name: ${{ inputs.approval-environment }}
+      # The approval is not a deployment: without this GitHub would record one for the gate itself.
+      deployment: false
+    steps:
+      - name: Approved
+        id: approved
+        run: |
+          echo "attempt=${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+          echo "Approved for attempt ${GITHUB_RUN_ATTEMPT} of this run."

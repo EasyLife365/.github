@@ -1,0 +1,8 @@
+{
+  "name": "swa-cli",
+  "private": true,
+  "description": "The Static Web Apps CLI that spa_deploy_v2.yml deploys with, with every package pinned",
+  "dependencies": {
+    "@azure/static-web-apps-cli": "2.0.10"
+  }
+}

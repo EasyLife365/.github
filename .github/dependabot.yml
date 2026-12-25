@@ -1,5 +1,6 @@
-# Dependabot config -- github-actions, plus the one npm manifest in this repository that has no
-# private packages (tools/licence-checker, the pinned licence lister the Security gate installs).
+# Dependabot config -- github-actions, plus the two npm manifests in this repository, which have no
+# private packages: tools/licence-checker (the pinned licence lister the Security gate installs) and
+# tools/swa-cli (the pinned Static Web Apps CLI spa_deploy_v2.yml deploys with).
 #
 # nuget and npm are deliberately not enabled for the product repositories yet: every repository's own CI needs
 # GITHUB_PACKAGE_TOKEN to resolve EL.* / @easylife365/* packages from GitHub Packages,
@@ -29,6 +30,17 @@ updates:
       - "dependencies"
   - package-ecosystem: "npm"
     directory: "/tools/licence-checker"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    # A new release waits a week before it is proposed: this lockfile runs in every caller.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+  - package-ecosystem: "npm"
+    directory: "/tools/swa-cli"
     schedule:
       interval: "weekly"
       day: "monday"

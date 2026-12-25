@@ -1,0 +1,196 @@
+name: SPA Deploy
+
+# Deploys one build to the Static Web Apps of a ring, the primary and the secondary at the same time
+# (EasyLife365/Operations#772). One job signs in once and uses the Static Web Apps CLI; spa_deploy.yml
+# builds a Docker image and starts a container for each app.
+#
+# WHY _v2: a released tag keeps calling spa_deploy.yml and azure-storage-sync.yml at @main, so those stay as they are.
+#
+# STALE TABS. With azure-storage-account and azure-storage-folder set, the files of the earlier builds are
+# deployed next to the new ones. The apps load their screens as separate hashed files, so a tab that was opened
+# before the deployment still finds its files. The storage container keeps every file until no build has contained
+# it for blob-retention-days: an upload renews the date of each file of the build, which is why the
+# whole build is uploaded every time and never only what changed.
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: The GitHub environment to run in, for the Azure sign-in
+        required: true
+        type: string
+      app-artifact:
+        description: The artifact that holds the built app
+        required: true
+        type: string
+      app-name:
+        description: The primary Static Web App
+        required: true
+        type: string
+      secondary-app-name:
+        description: The secondary Static Web App, deployed at the same time (optional)
+        required: false
+        type: string
+        default: ''
+      azure-storage-account:
+        description: The storage account that keeps the files of earlier builds (optional, together with azure-storage-folder)
+        required: false
+        type: string
+        default: ''
+      azure-storage-folder:
+        description: The blob container that keeps the files of earlier builds of this app
+        required: false
+        type: string
+        default: ''
+      blob-retention-days:
+        description: Days a file of an earlier build is kept after the last build that contained it
+        required: false
+        type: number
+        default: 90
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  CI: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: ${{ inputs.environment }}
+
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: ${{ inputs.app-artifact }}
+          path: ./app
+
+      # Every package pinned by tools/swa-cli/package-lock.json, no install scripts, and before the sign-in.
+      - name: Get the Static Web Apps CLI
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+          sparse-checkout: tools/swa-cli
+
+      - name: Install the Static Web Apps CLI
+        working-directory: tooling/tools/swa-cli
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AADAPPID }}
+          tenant-id: ${{ vars.TENANTID }}
+          subscription-id: ${{ vars.SUBSCRIPTIONID }}
+
+      # A token of 30 minutes for this one container. The Azure CLI signs it with the account key it looks up itself, the
+      # same access azure-storage-sync.yml uses, so the identity needs no extra role.
+      - name: Get access to the files of earlier builds
+        id: storage
+        if: ${{ inputs.azure-storage-account != '' && inputs.azure-storage-folder != '' }}
+        env:
+          ACCOUNT: ${{ inputs.azure-storage-account }}
+          CONTAINER: ${{ inputs.azure-storage-folder }}
+        run: |
+          set -euo pipefail
+          expiry=$(date -u -d '30 minutes' '+%Y-%m-%dT%H:%MZ')
+          sas=$(az storage container generate-sas --account-name "$ACCOUNT" --name "$CONTAINER" \
+            --permissions rwdl --expiry "$expiry" --https-only --only-show-errors -o tsv)
+          [ -n "$sas" ] || { echo "::error::No access token for $ACCOUNT/$CONTAINER"; exit 1; }
+          echo "::add-mask::$sas"
+          # The signature on its own as well, in case a tool prints the parts of the address.
+          signature=$(tr '&' '\n' <<< "$sas" | sed -n 's/^sig=//p')
+          echo "::add-mask::$signature"
+          echo "::add-mask::$(node -p 'decodeURIComponent(process.argv[1])' "$signature")"
+          echo "sas=$sas" >> "$GITHUB_OUTPUT"
+
+      - name: Add the files of earlier builds
+        if: ${{ steps.storage.outputs.sas != '' }}
+        env:
+          ACCOUNT: ${{ inputs.azure-storage-account }}
+          CONTAINER: ${{ inputs.azure-storage-folder }}
+          SAS: ${{ steps.storage.outputs.sas }}
+          AZCOPY_LOG_LOCATION: ${{ runner.temp }}/azcopy
+          AZCOPY_JOB_PLAN_LOCATION: ${{ runner.temp }}/azcopy
+        run: |
+          set -euo pipefail
+          url="https://$ACCOUNT.blob.core.windows.net/$CONTAINER"
+          [ -n "$(ls -A app)" ] || { echo "::error::The build is empty."; exit 1; }
+          # The build goes up first: whatever happens later, the files of a deployed build are kept.
+          azcopy copy "app/*" "$url?$SAS" --recursive --overwrite=true --log-level=ERROR --output-level=essential
+          mkdir merged
+          azcopy copy "$url/*?$SAS" merged --recursive --include-pattern '*.*' --log-level=ERROR --output-level=essential
+          # The build of this run always wins, also for a file without an extension.
+          cp -a app/. merged/
+          echo "This build: $(find app -type f | wc -l) files. With earlier builds: $(find merged -type f | wc -l) files, $(du -sh merged | cut -f1)."
+          rm -rf app
+          mv merged app
+
+      - name: Deploy
+        env:
+          PRIMARY: ${{ inputs.app-name }}
+          SECONDARY: ${{ inputs.secondary-app-name }}
+          CLIENT_LOGS: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          deploy() {
+            local name=$1 token
+            token=$(az staticwebapp secrets list -n "$name" --query 'properties.apiKey' -o tsv)
+            [ -n "$token" ] || { echo "::error::No deployment token for $name"; return 1; }
+            echo "::add-mask::$token"
+            # Its own HOME: the CLI downloads its upload client there, and two downloads at once would clash.
+            mkdir -p "$CLIENT_LOGS/$name"
+            HOME="$CLIENT_LOGS/$name" SWA_CLI_DEPLOYMENT_TOKEN="$token" \
+              swa deploy ./app --env production --swa-config-location ./app --no-use-keychain
+          }
+          names=("$PRIMARY")
+          if [ -n "$SECONDARY" ]; then names+=("$SECONDARY"); fi
+          pids=()
+          for name in "${names[@]}"; do
+            deploy "$name" > "$CLIENT_LOGS/$name.log" 2>&1 &
+            pids+=("$!")
+          done
+          failed=0
+          for i in "${!names[@]}"; do
+            ok=1
+            wait "${pids[$i]}" || ok=0
+            log="$CLIENT_LOGS/${names[$i]}.log"
+            # A mask is a line of the log, so it is written out before the rest of it.
+            grep '^::add-mask::' "$log" || true
+            echo "::group::${names[$i]}"
+            grep -v '^::add-mask::' "$log" || true
+            echo "::endgroup::"
+            if [ "$ok" = 1 ] && ! grep -q 'Project deployed to' "$log"; then ok=0; fi
+            if [ "$ok" = 0 ]; then echo "::error::The deployment to ${names[$i]} failed."; failed=1; fi
+          done
+          exit "$failed"
+
+      # One listing, then a delete for the expired files only. A file of this build was uploaded above, so its date is new.
+      - name: Remove the files no build has contained for ${{ inputs.blob-retention-days }} days
+        if: ${{ steps.storage.outputs.sas != '' }}
+        env:
+          ACCOUNT: ${{ inputs.azure-storage-account }}
+          CONTAINER: ${{ inputs.azure-storage-folder }}
+          SAS: ${{ steps.storage.outputs.sas }}
+          RETENTION_DAYS: ${{ inputs.blob-retention-days }}
+          AZCOPY_LOG_LOCATION: ${{ runner.temp }}/azcopy
+          AZCOPY_JOB_PLAN_LOCATION: ${{ runner.temp }}/azcopy
+        run: |
+          set -euo pipefail
+          [[ "$RETENTION_DAYS" =~ ^[1-9][0-9]*$ ]] || { echo "::error::blob-retention-days must be a whole number of at least 1."; exit 1; }
+          cutoff=$(date -u -d "$RETENTION_DAYS days ago" '+%Y-%m-%dT00:00:00')
+          az storage blob list --account-name "$ACCOUNT" --container-name "$CONTAINER" --sas-token "$SAS" \
+            --num-results '*' --query '[].[properties.lastModified, name]' -o tsv --only-show-errors > "$RUNNER_TEMP/blobs.tsv"
+          awk -F '\t' -v cutoff="$cutoff" '$1 != "" && $1 < cutoff { print $2 }' "$RUNNER_TEMP/blobs.tsv" > "$RUNNER_TEMP/expired.txt"
+          echo "$(wc -l < "$RUNNER_TEMP/expired.txt") of $(wc -l < "$RUNNER_TEMP/blobs.tsv") files are older than $cutoff."
+          if [ -s "$RUNNER_TEMP/expired.txt" ]; then
+            azcopy remove "https://$ACCOUNT.blob.core.windows.net/$CONTAINER?$SAS" --list-of-files "$RUNNER_TEMP/expired.txt" \
+              --log-level=ERROR --output-level=essential
+          fi

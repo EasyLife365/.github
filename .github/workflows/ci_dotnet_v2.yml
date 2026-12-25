@@ -125,6 +125,12 @@ on:
         type: number
         default: 15
 
+      nuget-cache:
+        description: 'Restore and save the NuGet package cache. Set it to false for a job that only builds one project: where the cache has grown large, restoring and saving it takes longer than downloading the packages (EasyLife365/Operations#772).'
+        required: false
+        type: boolean
+        default: true
+
       checkout-ref:
         description: 'The head commit of the pull request to check out, github.event.pull_request.head.sha (any other value is refused). Needed only by a caller using pull_request_target (which otherwise leaves github.sha resolving to the BASE branch, not the pull request being tested) -- leave empty for the normal push/pull_request case.'
         required: false
@@ -281,7 +287,7 @@ jobs:
       # Never saved by a run that sets checkout-ref; a pull_request run saves only in its own scope. The same key and prefix are in
       # ci_dotnet*.yml, ci_dotnet_azure*.yml and release_nuget_packages.yml: change them together.
       - name: Cache NuGet packages
-        if: ${{ inputs.checkout-ref == '' }}
+        if: ${{ inputs.nuget-cache && inputs.checkout-ref == '' }}
         uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
@@ -293,7 +299,7 @@ jobs:
       # also gives pull_request_target a read-only cache token: never declare cache-mode: write
       # or write-only.
       - name: Restore cached NuGet packages (read only)
-        if: ${{ inputs.checkout-ref != '' }}
+        if: ${{ inputs.nuget-cache && inputs.checkout-ref != '' }}
         uses: actions/cache/restore@v6
         with:
           path: ~/.nuget/packages
