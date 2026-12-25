@@ -25,7 +25,7 @@ name: Deployment gate
 #     if: ${{ needs.gate.outputs.approved-attempt == github.run_attempt }}
 #
 # RE-RUNS. "Re-run failed jobs", or a re-run of one job, keeps the result of a gate that passed, for 30 days. So every
-# job that reaches a ring compares approved-attempt as above: only "Re-run all jobs" deploys, after a new approval.
+# job behind an approval compares approved-attempt as above: only "Re-run all jobs" deploys, after a new approval.
 # GitHub shows the refused jobs as skipped and the run as green, so the caller ends with a job that fails then. After a
 # re-run of one job GitHub does not start that job, so there the skipped jobs are the only sign.
 #
@@ -62,8 +62,9 @@ on:
         value: ${{ jobs.check.outputs.run-id }}
       approved-attempt:
         description: The run attempt this gate passed in. A job that reaches a ring refuses every other attempt.
-        # From the approval itself when there is one: a rejected approval that is asked again passes in a later attempt.
-        value: ${{ jobs.approve.outputs.attempt || jobs.check.outputs.attempt }}
+        # From the approval itself when the caller asks for one: a rejected approval that is asked again passes in a later
+        # attempt, and while nobody approved it is empty, which no attempt equals.
+        value: ${{ inputs.approval-environment == '' && jobs.check.outputs.attempt || jobs.approve.outputs.attempt }}
 
 permissions: {}
 

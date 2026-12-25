@@ -21,7 +21,7 @@ Every repository calls these rather than copying the steps, so a fix lands once.
 | `ci_wcag_check.yml` | Accessibility check that blocks merge in React Components |
 | `spa_build_v2.yml`, `spa_deploy.yml` | Build and deploy a single-page app |
 | `spa_deploy_v2.yml` | Deploy a single-page app to its primary and secondary Static Web App in one job, with the files of earlier builds when a storage container is given |
-| `deployment_gate.yml` | First job of a deployment. It can ask for one approval and require a green CI run of the tag, and it names the CI run that still holds the backend package. Its callers compare `approved-attempt`, so a partial re-run deploys nothing |
+| `deployment_gate.yml` | First job of a deployment. It can ask for one approval and require a green CI run of the tag, and it names the CI run that still holds the backend package. Callers that ask for an approval compare `approved-attempt`, so a partial re-run deploys nothing |
 | `ci_dotnet.yml`, `ci_dotnet_azure.yml`, `spa_build.yml`, `ci_react_publish.yml` | The names that versions released before the `_v2` files call. Do not use them in a new caller; see "Released versions keep calling" below |
 | `release_nuget_packages.yml` | Publish NuGet packages, then check that each one is internal; see "Package visibility" below |
 | `hotfix_branch.yml` | Create `hotfix/vX.Y.N` from the tag that runs on a ring |

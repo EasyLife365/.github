@@ -90,7 +90,7 @@ jobs:
           tenant-id: ${{ vars.TENANTID }}
           subscription-id: ${{ vars.SUBSCRIPTIONID }}
 
-      # A token of 30 minutes for this one container. The CLI signs it with the account key it looks up itself, the
+      # A token of 30 minutes for this one container. The Azure CLI signs it with the account key it looks up itself, the
       # same access azure-storage-sync.yml uses, so the identity needs no extra role.
       - name: Get access to the files of earlier builds
         id: storage
