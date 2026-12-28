@@ -96,7 +96,7 @@ on:
         default: true
 
       run-tests:
-        description: 'Whether to run tests (set to false to only build)'
+        description: 'Whether to run tests. To only build, call build_dotnet.yml instead: false still reports as run-tests.'
         required: false
         type: boolean
         default: true
@@ -285,7 +285,7 @@ jobs:
           dotnet-version: ${{ inputs.dotnet-version }}
 
       # Never saved by a run that sets checkout-ref; a pull_request run saves only in its own scope. The same key and prefix are in
-      # ci_dotnet*.yml, ci_dotnet_azure*.yml and release_nuget_packages.yml: change them together.
+      # ci_dotnet*.yml, ci_dotnet_azure*.yml, build_dotnet.yml and release_nuget_packages.yml: change them together.
       - name: Cache NuGet packages
         if: ${{ inputs.nuget-cache && inputs.checkout-ref == '' }}
         uses: actions/cache@v6

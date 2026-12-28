@@ -1,6 +1,12 @@
 name: Deployment gate
 
-# The first job of a product deployment (EasyLife365/Operations#772). Every job that deploys needs it, so:
+# The check and the approval of a product deployment (EasyLife365/Operations#772). A deployment calls it twice, so that
+# everything is built before a person is asked (EasyLife365/Operations#774):
+#
+#   check   at the start, next to the builds, without an approval. It names the run that holds the backend package.
+#   gate    after every build, with the approval. Every job that deploys needs it.
+#
+# What the inputs do:
 #
 #   one approval    approval-environment names an environment with required reviewers. The run asks once, here,
 #                   and the jobs behind it use the environment of the ring, which asks nobody.
@@ -11,18 +17,31 @@ name: Deployment gate
 #
 # Usage:
 #
+#   check:
+#     name: Check CI
+#     permissions: { actions: read, contents: read }
+#     uses: EasyLife365/.github/.github/workflows/deployment_gate.yml@main
+#     with:
+#       require-green-ci: true
+#       package-artifacts: engine-artifact
+#
+#   build:
+#     needs: [check]
+#     if: ${{ needs.check.outputs.run-id == '' }}
+#
 #   gate:
 #     name: Gate
+#     needs: [check, build]
+#     if: ${{ !cancelled() && needs.check.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
 #     permissions: { actions: read, contents: read }
 #     uses: EasyLife365/.github/.github/workflows/deployment_gate.yml@main
 #     with:
 #       approval-environment: Deployment Approval
 #       require-green-ci: true
-#       package-artifacts: engine-artifact
 #
 #   deploy:
-#     needs: [gate, build]
-#     if: ${{ needs.gate.outputs.approved-attempt == github.run_attempt }}
+#     needs: [check, gate]
+#     if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.approved-attempt == github.run_attempt }}
 #
 # RE-RUNS. "Re-run failed jobs", or a re-run of one job, keeps the result of a gate that passed, for 30 days. So every
 # job behind an approval compares approved-attempt as above: only "Re-run all jobs" deploys, after a new approval.
