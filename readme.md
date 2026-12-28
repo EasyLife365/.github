@@ -15,13 +15,14 @@ Every repository calls these rather than copying the steps, so a fix lands once.
 | Workflow | Purpose |
 |---|---|
 | `ci_dotnet_v2.yml` | Restore, build, and test a .NET solution. Accepts a caller-supplied `checkout-ref` for Dependabot/Renovate PRs; carries no `id-token: write` and no Azure sign-in capability by design |
-| `ci_dotnet_azure_v2.yml` | Same, plus Azure OIDC sign-in for fixtures that resolve `@Microsoft.KeyVault(...)` references. Never accepts `checkout-ref` -- for a repository's trusted (non-Dependabot) PR lane only |
+| `build_dotnet.yml` | Build one .NET project and upload the package, for a deployment or a release tag. Runs no tests, and its job is called `build`, so nothing reads as if it tested. Use it instead of `ci_dotnet_v2.yml` with `run-tests: false` |
+| `ci_dotnet_azure_v2.yml` | Same as `ci_dotnet_v2.yml`, plus Azure OIDC sign-in for fixtures that resolve `@Microsoft.KeyVault(...)` references. Never accepts `checkout-ref` -- for a repository's trusted (non-Dependabot) PR lane only |
 | `ci_react_build.yml`, `ci_react_unit_tests.yml`, `ci_react_publish_v2.yml`, `ci_react_storybook_tests.yml` | The React library pipeline |
 | `security_gate.yml` | Secret scan, dependency advisories and dependency licence checks for .NET and npm; see "Security gate" below |
 | `ci_wcag_check.yml` | Accessibility check that blocks merge in React Components |
 | `spa_build_v2.yml`, `spa_deploy.yml` | Build and deploy a single-page app |
 | `spa_deploy_v2.yml` | Deploy a single-page app to its primary and secondary Static Web App in one job, with the files of earlier builds when a storage container is given |
-| `deployment_gate.yml` | First job of a deployment. It can ask for one approval and require a green CI run of the tag, and it names the CI run that still holds the backend package. Callers that ask for an approval compare `approved-attempt`, so a partial re-run deploys nothing |
+| `deployment_gate.yml` | The check and the approval of a deployment. A product deployment calls it twice: at the start without an approval, to require a green CI run of the tag and to name the run that still holds the backend package, and again once all builds have succeeded, to ask for the one approval (build, approve, deploy). A deployment without an approval, such as to Development, needs only the first call. Callers that ask for an approval compare `approved-attempt`, so a re-run never deploys on an earlier approval |
 | `ci_dotnet.yml`, `ci_dotnet_azure.yml`, `spa_build.yml`, `ci_react_publish.yml` | The names that versions released before the `_v2` files call. Do not use them in a new caller; see "Released versions keep calling" below |
 | `release_nuget_packages.yml` | Publish NuGet packages, then check that each one is internal; see "Package visibility" below |
 | `hotfix_branch.yml` | Create `hotfix/vX.Y.N` from the tag that runs on a ring |
@@ -36,7 +37,7 @@ Every repository calls these rather than copying the steps, so a fix lands once.
 
 The private `EL.*` and `@easylife365` packages are internal, so every workflow of a repository in the
 enterprise can read them with its own `GITHUB_TOKEN` and `packages: read` (EasyLife365/Operations#594,
-EasyLife365/.github#219). `ci_dotnet_v2.yml`, `ci_dotnet_azure_v2.yml`, `spa_build_v2.yml`, `security_gate.yml` and
+EasyLife365/.github#219). `ci_dotnet_v2.yml`, `build_dotnet.yml`, `ci_dotnet_azure_v2.yml`, `spa_build_v2.yml`, `security_gate.yml` and
 `dependabot_pin_indirect.yml` take no package token from the caller: the job that restores or installs
 requests `packages: read` and puts its own token in the environment of the restore and install steps,
 the .NET vulnerability listing, and the step of the licence jobs that reads `.licenceignore` through the

@@ -1,0 +1,143 @@
+name: Dotnet Build
+
+# Builds and publishes one .NET project and uploads it as an artifact. It runs no tests, and its job is called `build`, so a
+# deployment that calls it does not read as if it tested again (EasyLife365/Operations#774). Tests run in
+# ci_dotnet_v2.yml, whose job name `run-tests` is part of required checks and therefore stays.
+#
+# A caller with a permissions block must grant contents: read and packages: read. Never add a permission here once released
+# tags call this file: see "Released versions keep calling" in the readme.
+#
+# It takes no checkout-ref, on purpose: it builds the commit of the run only, never the code of a bot's pull request in a
+# pull_request_target run.
+
+on:
+  workflow_call:
+
+    inputs:
+      dotnet-version:
+        required: false
+        type: string
+        default: '10.x'
+
+      project-name:
+        description: 'The project to build and publish, e.g. ./EL.Track.Engine/EL.Track.Engine.csproj'
+        required: true
+        type: string
+
+      upload-artifacts:
+        description: 'Publish the project and upload it. False only proves that it builds.'
+        required: false
+        type: boolean
+        default: true
+
+      artifacts-path:
+        description: 'Path to publish to (relative to repo root)'
+        required: false
+        type: string
+        default: './published'
+
+      artifact-name:
+        description: 'Name of the uploaded artifact; the repository name when empty'
+        required: false
+        type: string
+        default: ''
+
+      artifact-retention-days:
+        required: false
+        type: number
+        default: 15
+
+permissions: {}
+
+jobs:
+  build:
+    # A literal: a skipped job posts its name unevaluated (#210).
+    name: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Read only: the restored packages run code during the build, and any code a job runs can read its token.
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      # The same rule as in ci_dotnet_v2.yml: the token reads the organization's internal packages.
+      - name: Refuse a pull request from a fork
+        if: ${{ startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name != github.repository }}
+        shell: bash
+        run: |
+          echo "::error::This job does not run the code of a pull request from a fork: its token reads the organization's internal packages. Push the branch to this repository, or ask a maintainer to, and open the pull request from there."
+          exit 1
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - uses: EasyLife365/get-version-action@v1.2.3
+        id: version
+
+      # The dotnet download CDN fails transiently (HTTP 409); retry once before failing the job.
+      - name: Setup .NET
+        id: setup-dotnet
+        continue-on-error: true
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+
+      - name: Wait before the retry
+        if: steps.setup-dotnet.outcome == 'failure'
+        run: sleep 30
+
+      - name: Setup .NET (retry)
+        if: steps.setup-dotnet.outcome == 'failure'
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+
+      # The same key and prefix are in ci_dotnet*.yml, ci_dotnet_azure*.yml and release_nuget_packages.yml: change them together.
+      # Read only: this job restores one project, and saving that would leave the test jobs a cache without the rest.
+      - name: Restore cached NuGet packages
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-v2-
+
+      # The only step that gets the token in its environment.
+      - name: Install dependencies
+        env:
+          PROJECT_NAME: ${{ inputs.project-name }}
+          GITHUB_PACKAGE_TOKEN: ${{ github.token }}
+        run: dotnet restore "$PROJECT_NAME"
+
+      - name: Build
+        env:
+          VERSION: ${{ steps.version.outputs.versionWithoutV }}
+          PROJECT_NAME: ${{ inputs.project-name }}
+        run: |
+          if [ -z "$VERSION" ]; then
+            echo "::error::Could not determine the build version."
+            exit 1
+          fi
+          dotnet build "$PROJECT_NAME" --configuration Release --no-restore "-p:Version=$VERSION"
+
+      - name: Publish
+        if: ${{ inputs.upload-artifacts }}
+        env:
+          PROJECT_NAME: ${{ inputs.project-name }}
+          ARTIFACTS_PATH: ${{ inputs.artifacts-path }}
+        run: dotnet publish "$PROJECT_NAME" --configuration Release --no-build --output "$ARTIFACTS_PATH"
+
+      - name: Upload artifacts
+        if: ${{ inputs.upload-artifacts }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ inputs.artifact-name != '' && inputs.artifact-name || github.event.repository.name }}
+          path: ${{ inputs.artifacts-path }}
+          retention-days: ${{ inputs.artifact-retention-days }}
+          include-hidden-files: true
+          # A re-run replaces what an earlier attempt uploaded.
+          overwrite: true
