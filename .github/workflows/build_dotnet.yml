@@ -139,3 +139,5 @@ jobs:
           path: ${{ inputs.artifacts-path }}
           retention-days: ${{ inputs.artifact-retention-days }}
           include-hidden-files: true
+          # A re-run replaces what an earlier attempt uploaded.
+          overwrite: true

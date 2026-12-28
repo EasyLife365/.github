@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * The first job of a deployment (EasyLife365/Operations#772), run by .github/workflows/deployment_gate.yml.
+ * The check and the gate of a deployment (EasyLife365/Operations#772 and #774), run by .github/workflows/deployment_gate.yml.
  *
  * It looks for the CI run of the deployed tag. When the ring requires it, a run that is missing or not green
  * stops the deployment (a run that is still going is waited for). When that run still has the backend
