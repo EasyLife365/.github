@@ -8,8 +8,9 @@
  * the run attempt it passed in.
  *
  * With EMERGENCY_REASON (EasyLife365/Operations#778) a ring that requires a green CI run neither waits for it nor stops
- * without it. The run then shows a warning with the reason and the state of the CI, for the person who approves. The check
- * of the approval environment stays.
+ * without it. It must run from a release tag then: without the CI run of the tag nothing else here refuses a branch. The
+ * run shows a warning with the reason and the state of the CI, for the person who approves. The check of the approval
+ * environment stays.
  *
  * Environment: GH_TOKEN (actions: read), REPOSITORY, SHA, REF_NAME, CI_WORKFLOW (a file name),
  * REQUIRE_GREEN_CI, EMERGENCY_REASON, PACKAGE_ARTIFACTS, APPROVAL_ENVIRONMENT, WAIT_MINUTES,
@@ -27,6 +28,7 @@ import {
   ciSummary,
   escapeCommand,
   hasArtifacts,
+  isReleaseTag,
   parseNames,
   plainText,
   runsOf,
@@ -70,6 +72,7 @@ const report = (line) => {
 };
 
 if (!/^[\w.-]+\.ya?ml$/.test(CI_WORKFLOW ?? '')) stop('ci-workflow must be the file name of a workflow.');
+if (emergency && !isReleaseTag(process.env.GITHUB_REF)) stop('An emergency deployment runs from a release tag (vX.Y.Z) only.');
 
 // A job that names a missing environment creates it, without any protection. So it is read here first, by a job
 // that names none.
@@ -87,6 +90,7 @@ if (APPROVAL_ENVIRONMENT) {
 const target = { sha: SHA, refName: REF_NAME, workflowPath: `.github/workflows/${CI_WORKFLOW}`, repository: REPOSITORY };
 let runId = '';
 let ci = '';
+let green = false;
 try {
   let found;
   for (;;) {
@@ -98,6 +102,7 @@ try {
   }
   ci = ciSummary(found, target);
   if (found.state === 'green') {
+    green = true;
     report(ci);
     if (names.length) {
       const { artifacts } = await read(`actions/runs/${found.run.id}/artifacts?per_page=100`);
@@ -114,10 +119,12 @@ try {
   console.log(`::warning::${error.message} This deployment builds the backend package.`);
 }
 if (emergency) {
-  const actor = process.env.GITHUB_TRIGGERING_ACTOR || process.env.GITHUB_ACTOR || 'unknown';
+  // GITHUB_ACTOR gave the reason. A re-run keeps the reason and has another triggering actor.
+  const { GITHUB_ACTOR: author = 'unknown', GITHUB_TRIGGERING_ACTOR: again = author } = process.env;
+  const who = `Started by ${author}${again === author ? '' : `, run again by ${again}`} as an emergency deployment, so a green CI is not required.`;
   const state = ci || `The CI of ${REF_NAME} could not be read.`;
-  console.log(`::warning title=Emergency deployment::${escapeCommand(`Started by ${actor} without waiting for a green CI. Reason: ${emergency} | ${state}`)}`);
-  report(`**Emergency deployment**, started by ${actor} without waiting for a green CI. Reason: \`${emergency}\``);
-  report(state);
+  console.log(`::warning title=Emergency deployment::${escapeCommand(`${who} Reason: ${emergency} | ${state}`)}`);
+  report(`**Emergency deployment.** ${who} Reason: \`${emergency}\``);
+  if (!green) report(state);
 }
 if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `run-id=${runId}\nattempt=${process.env.GITHUB_RUN_ATTEMPT}\n`);
