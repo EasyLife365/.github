@@ -12,6 +12,9 @@ name: Deployment gate
 #                   and the jobs behind it use the environment of the ring, which asks nobody.
 #   no test reruns  require-green-ci stops a deployment whose tag has no green CI run, so the ring builds do not
 #                   run the test suites again. A CI run that is still going is waited for.
+#   emergency       emergency-reason sets require-green-ci aside for one run: it neither waits for the CI nor stops without
+#                   it (EasyLife365/Operations#778). A release tag and the approval stay required, and the run shows the reason and the state of the
+#                   CI to the person who approves. The caller asks for it in its workflow_dispatch and passes it to both calls.
 #   one build       run-id is the CI run that still holds the backend package of this commit, or empty: then the
 #                   deployment builds the package itself.
 #
@@ -23,6 +26,7 @@ name: Deployment gate
 #     uses: EasyLife365/.github/.github/workflows/deployment_gate.yml@main
 #     with:
 #       require-green-ci: true
+#       emergency-reason: ${{ inputs.emergency-reason }}
 #       package-artifacts: engine-artifact
 #
 #   build:
@@ -38,6 +42,7 @@ name: Deployment gate
 #     with:
 #       approval-environment: Deployment Approval
 #       require-green-ci: true
+#       emergency-reason: ${{ inputs.emergency-reason }}
 #
 #   deploy:
 #     needs: [check, gate]
@@ -66,6 +71,11 @@ on:
         required: false
         type: boolean
         default: false
+      emergency-reason:
+        description: Why this run may go on without a green CI, from a release tag only. Empty keeps the rule of require-green-ci
+        required: false
+        type: string
+        default: ''
       ci-workflow:
         description: The file name of the CI workflow that runs on the push of a release tag
         required: false
@@ -120,6 +130,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           CI_WORKFLOW: ${{ inputs.ci-workflow }}
           REQUIRE_GREEN_CI: ${{ inputs.require-green-ci }}
+          EMERGENCY_REASON: ${{ inputs.emergency-reason }}
           PACKAGE_ARTIFACTS: ${{ inputs.package-artifacts }}
           APPROVAL_ENVIRONMENT: ${{ inputs.approval-environment }}
         run: node scripts/deployment-gate.mjs

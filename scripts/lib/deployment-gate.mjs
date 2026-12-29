@@ -7,6 +7,20 @@
 export const parseNames = (value) => (value ?? '').split(/[\s,]+/).filter(Boolean);
 
 /**
+ * What a person typed, as one line of plain text for a log, an annotation and a code span of the job summary: no
+ * control or invisible characters (U+2800 is a symbol that shows nothing), no backtick that ends the code span, and no "##[", which the runner reads as a
+ * command anywhere in a line. Empty when nothing but spaces was typed.
+ */
+export const plainText = (value) =>
+  [...(value ?? '').replace(/[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]+/gu, ' ').replaceAll('`', "'").replaceAll('##[', '## [').trim()].slice(0, 300).join('');
+
+/** True for the ref of a release tag, vX.Y.Z with or without something behind it. */
+export const isReleaseTag = (ref) => /^refs\/tags\/v\d+\.\d+\.\d+[^/]*$/.test(ref ?? '');
+
+/** A message as the runner wants it in a workflow command: it decodes %0A and the like. */
+export const escapeCommand = (message) => message.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+
+/**
  * The CI runs that speak for this deployment: the push of exactly this ref, at exactly this commit, by the
  * CI workflow itself. A pull request run is never one of them: a pull_request_target run carries the
  * commit of the base branch while it built the code of the pull request.
@@ -55,6 +69,14 @@ export function approvalProblem(name, environment) {
     return `The environment "${name}" lets administrators skip the approval, or GitHub did not say whether it does. ${fix}`;
   }
   return '';
+}
+
+/** The state of the CI in one sentence, for the person who approves an emergency deployment. */
+export function ciSummary({ state, run }, { refName }) {
+  if (state === 'missing') return `No CI run was found for ${refName}.`;
+  if (state === 'running') return `The CI of ${refName} is still running: ${run.html_url}`;
+  if (state === 'green') return `The CI of ${refName} is green: ${run.html_url}`;
+  return `The CI of ${refName} ended with "${run.conclusion}": ${run.html_url}`;
 }
 
 /** What a deployment that requires a green CI run is told when there is none. */
