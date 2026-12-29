@@ -39,7 +39,7 @@ test('names are split on spaces, commas and line breaks', () => {
 });
 
 test('a typed reason becomes one line of plain text', () => {
-  for (const nothing of [undefined, '', '  ', '\n\t', '\u200b', '\u3164 \u2800']) assert.equal(plainText(nothing), '');
+  for (const nothing of [undefined, '', '  ', '\n\t', '\u200b', '\u3164 \u2800', '\u034f\ufe0f']) assert.equal(plainText(nothing), '');
   assert.equal(plainText(' sign-in\r\nis  down '), 'sign-in is down');
   assert.equal(plainText('a\n::error::b'), 'a ::error::b');
   assert.equal(plainText('a `b` ##[add-mask]c'), "a 'b' ## [add-mask]c");
@@ -50,7 +50,7 @@ test('a typed reason becomes one line of plain text', () => {
 
 test('only a version tag is a release tag', () => {
   for (const ref of ['refs/tags/v1.2.0', 'refs/tags/v10.0.12']) assert.equal(isReleaseTag(ref), true);
-  for (const ref of [undefined, '', 'v1.2.0', 'refs/heads/main', 'refs/heads/v1.2.0', 'refs/tags/v1.2', 'refs/tags/test', 'refs/heads/refs/tags/v1.2.0']) {
+  for (const ref of [undefined, '', 'v1.2.0', 'refs/heads/main', 'refs/heads/v1.2.0', 'refs/tags/v1.2', 'refs/tags/v1.2.0/x', 'refs/tags/test', 'refs/heads/refs/tags/v1.2.0']) {
     assert.equal(isReleaseTag(ref), false, ref);
   }
 });
@@ -211,7 +211,7 @@ test('an emergency reason goes on without a green CI, at once, and builds the pa
     assert.equal(result.code, 0, result.text);
     assert.equal(result.reads, 1);
     assert.equal(result.output, 'run-id=\nattempt=3\n');
-    assert.match(result.text, /::warning title=Emergency deployment::Started by octocat .*sign-in is down/);
+    assert.match(result.text, /::warning title=Emergency deployment::Started by octocat; a green CI is not required\. Reason: sign-in is down/);
     assert.match(result.summary, /Emergency deployment.*octocat.*`sign-in is down`/);
     assert.match(result.summary, state);
   }

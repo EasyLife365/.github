@@ -8,14 +8,14 @@ export const parseNames = (value) => (value ?? '').split(/[\s,]+/).filter(Boolea
 
 /**
  * What a person typed, as one line of plain text for a log, an annotation and a code span of the job summary: no
- * control or invisible characters (the named ones are letters or symbols that show nothing), no backtick that ends the code span, and no "##[", which the runner reads as a
+ * control or invisible characters (U+2800 is a symbol that shows nothing), no backtick that ends the code span, and no "##[", which the runner reads as a
  * command anywhere in a line. Empty when nothing but spaces was typed.
  */
 export const plainText = (value) =>
-  [...(value ?? '').replace(/[\p{C}\p{Z}\u115f\u1160\u2800\u3164\uffa0]+/gu, ' ').replaceAll('`', "'").replaceAll('##[', '## [').trim()].slice(0, 300).join('');
+  [...(value ?? '').replace(/[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]+/gu, ' ').replaceAll('`', "'").replaceAll('##[', '## [').trim()].slice(0, 300).join('');
 
 /** True for the ref of a release tag, vX.Y.Z with or without something behind it. */
-export const isReleaseTag = (ref) => /^refs\/tags\/v\d+\.\d+\.\d+/.test(ref ?? '');
+export const isReleaseTag = (ref) => /^refs\/tags\/v\d+\.\d+\.\d+[^/]*$/.test(ref ?? '');
 
 /** A message as the runner wants it in a workflow command: it decodes %0A and the like. */
 export const escapeCommand = (message) => message.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');

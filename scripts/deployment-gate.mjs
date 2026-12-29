@@ -72,7 +72,7 @@ const report = (line) => {
 };
 
 if (!/^[\w.-]+\.ya?ml$/.test(CI_WORKFLOW ?? '')) stop('ci-workflow must be the file name of a workflow.');
-if (emergency && !isReleaseTag(process.env.GITHUB_REF)) stop('An emergency deployment runs from a release tag (vX.Y.Z) only.');
+if (emergency && !isReleaseTag(process.env.GITHUB_REF)) stop('An emergency deployment runs from a release tag (vX.Y.Z) only. Start a new run from the tag.');
 
 // A job that names a missing environment creates it, without any protection. So it is read here first, by a job
 // that names none.
@@ -121,7 +121,7 @@ try {
 if (emergency) {
   // GITHUB_ACTOR gave the reason. A re-run keeps the reason and has another triggering actor.
   const { GITHUB_ACTOR: author = 'unknown', GITHUB_TRIGGERING_ACTOR: again = author } = process.env;
-  const who = `Started by ${author}${again === author ? '' : `, run again by ${again}`} as an emergency deployment, so a green CI is not required.`;
+  const who = `Started by ${author}${again === author ? '' : `, run again by ${again}`}; a green CI is not required.`;
   const state = ci || `The CI of ${REF_NAME} could not be read.`;
   console.log(`::warning title=Emergency deployment::${escapeCommand(`${who} Reason: ${emergency} | ${state}`)}`);
   report(`**Emergency deployment.** ${who} Reason: \`${emergency}\``);
