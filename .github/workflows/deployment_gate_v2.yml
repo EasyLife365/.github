@@ -105,7 +105,7 @@ jobs:
     name: Infrastructure
     needs: gate
     # The deploy identity of the ring signs in here, so only the approval of this attempt counts. A ring without an approval is
-    # checked in every attempt: a skipped check would let the deploy jobs of a partial re-run through.
+    # checked whenever this job runs. "Re-run failed jobs" keeps the check of the earlier attempt there: use "Re-run all jobs".
     if: ${{ !cancelled() && needs.gate.result == 'success' && (inputs.approval-environment == '' || needs.gate.outputs.approved-attempt == github.run_attempt) }}
     permissions:
       contents: read

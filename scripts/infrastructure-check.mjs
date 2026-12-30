@@ -69,7 +69,7 @@ try {
   // Stricter than the release tags of the gate: the provisioning script takes vX.Y.Z only.
   const isRelease = /^refs\/tags\/v\d+\.\d+\.\d+$/.test(process.env.GITHUB_REF ?? '');
   if (problem) stop(`${problem} ${howToProvision({ refName, isRelease, script, args: process.env.PROVISION_ARGUMENTS, ring })}`);
-  const line = `${ring} was provisioned from ${record.tag}, and its infrastructure is the same in ${refName}. It does not need to be provisioned again.`;
+  const line = `${ring} was provisioned from ${record.tag}, and its infrastructure is the same in ${refName}. It does not need to be provisioned again.${process.env.PROVISION_STEP ? '' : ' A later provisioning without a record would not be noticed here (provision-step is empty).'}`;
   console.log(line);
   summary(line);
 } catch (error) {

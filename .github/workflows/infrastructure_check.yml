@@ -95,11 +95,12 @@ jobs:
         env:
           RESOURCE_GROUP: ${{ inputs.record-resource-group }}
           SUBSCRIPTION: ${{ vars.SUBSCRIPTIONID }}
+          PROVISION_SCRIPT: ${{ inputs.provision-script }}
         run: |
           if ! az deployment group list --subscription "${SUBSCRIPTION}" --resource-group "${RESOURCE_GROUP}" \
             --query "[].{name: name, timestamp: properties.timestamp, state: properties.provisioningState}" \
             --output json --only-show-errors > "${RUNNER_TEMP}/records.json"; then
-            echo "::error title=Infrastructure check::The provisioning records in ${RESOURCE_GROUP} could not be read: see the az error above. If this ring was never provisioned from a release tag, do that first, because it also gives the deploy identity the right to read them. Then use Re-run all jobs. Nothing was deployed."
+            echo "::error title=Infrastructure check::The provisioning records in ${RESOURCE_GROUP} could not be read: see the az error above. If this ring was never provisioned from a release tag, do that first with ${PROVISION_SCRIPT}, because it also gives the deploy identity the right to read them. Then use Re-run all jobs. Nothing was deployed."
             exit 1
           fi
 
