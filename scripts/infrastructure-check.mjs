@@ -4,15 +4,15 @@
  * (EasyLife365/Operations#648). Run by .github/workflows/infrastructure_check.yml.
  *
  * Environment: GH_TOKEN (contents: read), REPOSITORY, SHA, REF_NAME, GITHUB_REF, RING (the GitHub environment),
- * PROVISION_SCRIPT (the script a person runs for the ring; its folder is what is compared), RECORDS_FILE (the
- * deployments of the resource group as [{name, timestamp, state}]) and RETRY_SECONDS.
+ * PROVISION_SCRIPT (the script a person runs for the ring; its folder is what is compared), PROVISION_ARGUMENTS (what it needs, for
+ * the message), PROVISION_STEP (how the names of the steps of the product's template start), RECORDS_FILE (the deployments of the resource group as [{name, timestamp, state}]) and RETRY_SECONDS.
  *
  * Everything that cannot be read stops the deployment.
  */
 
 import { appendFileSync, readFileSync } from 'node:fs';
-import { escapeCommand, isReleaseTag } from './lib/deployment-gate.mjs';
-import { changedFiles, folderOf, howToProvision, infrastructureFiles, infrastructureProblem, newestRecord, ringLetter } from './lib/infrastructure-check.mjs';
+import { escapeCommand } from './lib/deployment-gate.mjs';
+import { changedFiles, folderOf, howToProvision, infrastructureFiles, infrastructureProblem, newestRecord, ringLetter, unrecordedRun } from './lib/infrastructure-check.mjs';
 
 const { GH_TOKEN, REPOSITORY, SHA, REF_NAME: refName, RING: ring, PROVISION_SCRIPT: script, RECORDS_FILE } = process.env;
 const API = process.env.GITHUB_API_URL || 'https://api.github.com';
@@ -45,7 +45,9 @@ async function read(path) {
 }
 
 async function filesAt(commit, folder, letter) {
-  const { commit: found } = await read(`commits/${commit}`);
+  const { sha, commit: found } = await read(`commits/${commit}`);
+  // GitHub also takes the name of a branch or a tag here, and somebody could create one that looks like the commit of a record.
+  if (!sha?.startsWith(commit)) throw new Error(`${commit} is not a commit.`);
   const { tree, truncated } = await read(`git/trees/${found.tree.sha}?recursive=1`);
   if (truncated) throw new Error(`The file list of ${commit} is cut off.`);
   const files = infrastructureFiles(tree, folder, letter);
@@ -59,10 +61,14 @@ if (!folder) stop('provision-script must be the path of a provisioning script un
 if (!letter) stop('environment must be the Development, Insiders or Production environment of the product.');
 
 try {
-  const record = newestRecord(JSON.parse(readFileSync(RECORDS_FILE, 'utf8')));
-  const changed = record?.finished ? changedFiles(await filesAt(record.commit, folder, letter), await filesAt(SHA, folder, letter)) : [];
-  const problem = infrastructureProblem({ record, changed, refName, ring });
-  if (problem) stop(`${problem} ${howToProvision({ refName, isRelease: isReleaseTag(process.env.GITHUB_REF), script, ring })}`);
+  const deployments = JSON.parse(readFileSync(RECORDS_FILE, 'utf8'));
+  const record = newestRecord(deployments);
+  const unrecorded = record?.finished ? unrecordedRun(deployments, record, process.env.PROVISION_STEP) : '';
+  const changed = record?.finished && !unrecorded ? changedFiles(await filesAt(record.commit, folder, letter), await filesAt(SHA, folder, letter)) : [];
+  const problem = infrastructureProblem({ record, unrecorded, changed, refName, ring });
+  // Stricter than the release tags of the gate: the provisioning script takes vX.Y.Z only.
+  const isRelease = /^refs\/tags\/v\d+\.\d+\.\d+$/.test(process.env.GITHUB_REF ?? '');
+  if (problem) stop(`${problem} ${howToProvision({ refName, isRelease, script, args: process.env.PROVISION_ARGUMENTS, ring })}`);
   const line = `${ring} was provisioned from ${record.tag}, and its infrastructure is the same in ${refName}. It does not need to be provisioned again.`;
   console.log(line);
   summary(line);

@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { changedFiles, folderOf, howToProvision, infrastructureFiles, infrastructureProblem, newestRecord, ringLetter } from './infrastructure-check.mjs';
+import { changedFiles, folderOf, howToProvision, infrastructureFiles, infrastructureProblem, newestRecord, ringLetter, unrecordedRun } from './infrastructure-check.mjs';
 
 const OLD = 'a'.repeat(40);
 const NEW = 'b'.repeat(40);
@@ -30,6 +30,20 @@ test('a run that did not finish hides the record before it', () => {
   assert.equal(newestRecord([record('provisioned', 'v1.0.0', OLD, '01'), record('provisioning', 'v1.1.0', NEW, '05')]).finished, false);
   assert.equal(newestRecord([record('provisioned', 'v1.0.0', OLD, '05'), record('provisioning', 'v1.0.0', OLD, '05')]).finished, false);
   assert.equal(newestRecord([record('provisioned', 'v1.0.0', OLD, '01', 'Running')]).finished, false);
+});
+
+test('a record without a readable time stops', () => {
+  assert.throws(() => newestRecord([record('provisioned', 'v1.0.0', OLD, '01'), { ...record('provisioning', 'v1.1.0', NEW, '05'), timestamp: null }]), /no time/);
+});
+
+test('a provisioning step after the record is a run without a record', () => {
+  const latest = newestRecord([record('provisioned', 'v1.1.0', NEW, '05')]);
+  const at = (name, minute) => ({ name, timestamp: `2026-12-30T10:${minute}:00Z`, state: 'Succeeded' });
+  assert.equal(unrecordedRun([at('app-alerts-abc', '04'), at('app-alerts-abc', '05')], latest, 'app'), '');
+  assert.equal(unrecordedRun([at('app-alerts-abc', '06')], latest, 'app'), 'app-alerts-abc');
+  // What others leave in the same group: Azure Policy, the steps of another product, the portal, and the records.
+  for (const name of ['PolicyDeployment_123', 'assignKeyVaultCertificateOfficer-abc', 'other-roles-abc', 'apples-abc', 'Microsoft.Web-FunctionApp-1', 'provisioned-v1.1.0-bbbbbbbbbbbb']) assert.equal(unrecordedRun([at(name, '09')], latest, 'app'), '', name);
+  assert.equal(unrecordedRun([at('app-alerts-abc', '06')], latest, ''), '');
 });
 
 test('the whole folder counts, except the parameter files of other rings', () => {
@@ -68,10 +82,10 @@ test('the error names both tags and the command', () => {
 });
 
 // The whole script against a small GitHub.
-async function check({ records, ref = 'refs/tags/v1.22.5', trees, env = {} }) {
+async function check({ records, ref = 'refs/tags/v1.22.5', trees, oldSha = OLD, env = {} }) {
   const answers = {
-    [`/repos/o/r/commits/${OLD.slice(0, 12)}`]: { commit: { tree: { sha: 'told' } } },
-    [`/repos/o/r/commits/${NEW}`]: { commit: { tree: { sha: 'tnew' } } },
+    [`/repos/o/r/commits/${OLD.slice(0, 12)}`]: { sha: oldSha, commit: { tree: { sha: 'told' } } },
+    [`/repos/o/r/commits/${NEW}`]: { sha: NEW, commit: { tree: { sha: 'tnew' } } },
     '/repos/o/r/git/trees/told?recursive=1': { tree: trees?.[0] ?? [blob(`${folder}/main.bicep`, '1')] },
     '/repos/o/r/git/trees/tnew?recursive=1': { tree: trees?.[1] ?? [blob(`${folder}/main.bicep`, '1')], truncated: trees?.truncated },
   };
@@ -112,7 +126,7 @@ test('identical infrastructure of an older tag passes and names the tag', async 
   assert.match(result.output, /provisioned from v1\.21\.8/);
 });
 
-test('the case of Operations#647 stops: provisioned from v1.21.8, deploying v1.22.5', async () => {
+test('an older tag with other infrastructure stops', async () => {
   stops(await check({ records: provisioned, trees: [[blob(`${folder}/main.bicep`, '1')], [blob(`${folder}/main.bicep`, '2')]] }), /v1\.21\.8.*v1\.22\.5.*main\.bicep.*git switch --detach v1\.22\.5/);
 });
 
@@ -122,7 +136,17 @@ test('no record, an unfinished run and a branch stop', async () => {
   stops(await check({ records: [], ref: 'refs/heads/main' }), /main is not a release tag/);
 });
 
+test('a later run without a record stops', async () => {
+  stops(await check({ records: [...provisioned, { name: 'app-alerts-abc', timestamp: '2026-12-30T10:07:00Z', state: 'Succeeded' }], env: { PROVISION_STEP: 'app' } }), /provisioned again after v1\.21\.8.*app-alerts-abc.*git switch --detach v1\.22\.5/);
+});
+
+test('the message names the arguments the script needs, and a tag with a suffix is no release', async () => {
+  stops(await check({ records: [], env: { PROVISION_ARGUMENTS: '-Phase Environment' } }), /locally\.ps1 -Phase Environment\. Then/);
+  stops(await check({ records: [], ref: 'refs/tags/v1.22.5-rc1' }), /not a release tag/);
+});
+
 test('whatever cannot be read stops', async () => {
+  stops(await check({ records: provisioned, oldSha: 'd'.repeat(40) }), /is not a commit/);
   stops(await check({ records: 'no json' }), /JSON/);
   stops(await check({ records: [record('provisioned', 'v1.0.0', 'c'.repeat(40), '01')] }), /Could not read commits/);
   stops(await check({ records: provisioned, trees: { 1: [blob(`${folder}/main.bicep`, '1')], truncated: true } }), /cut off/);
@@ -132,7 +156,7 @@ test('whatever cannot be read stops', async () => {
 });
 
 test('the workflows stop the deploy jobs and ask for no approval of their own', () => {
-  const workflow = (name) => readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8');
+  const workflow = (name) => readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   const v2 = workflow('deployment_gate_v2');
   assert.match(v2, /needs: gate/);
   // A partial re-run on Development must not skip the check and deploy.
@@ -140,7 +164,9 @@ test('the workflows stop the deploy jobs and ask for no approval of their own', 
   assert.match(v2, /approved-attempt[\s\S]*jobs\.gate\.outputs\.approved-attempt/);
   // Every input of the gate is passed on, so a caller can change from the one to the other.
   const inputs = (text) => [...text.slice(text.indexOf('    inputs:'), text.indexOf('    outputs:')).matchAll(/^ {6}([\w-]+):$/gm)].map((match) => match[1]);
-  for (const name of inputs(workflow('deployment_gate'))) assert.ok(v2.includes(`      ${name}: \${{ inputs.${name} }}`), name);
+  const passed = inputs(workflow('deployment_gate'));
+  assert.ok(passed.length >= 5);
+  for (const name of passed) assert.ok(v2.includes(`      ${name}: \${{ inputs.${name} }}`), name);
   // No GitHub deployment is recorded: the release tools read the newest one as what the ring runs.
   assert.match(workflow('infrastructure_check'), /deployment: false/);
 });

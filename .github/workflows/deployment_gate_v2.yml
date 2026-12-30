@@ -22,6 +22,7 @@ name: Deployment gate v2
 #       environment: Production
 #       record-resource-group: rg-<product>-p-core
 #       provision-script: _devops/automation/infrastructure/provision-environment-prod-locally.ps1
+#       provision-step: <product>
 #
 # The infrastructure is checked after the approval, because it signs in as the deploy identity of the ring. After
 # provisioning, use "Re-run all jobs": "Re-run failed jobs" keeps the old approval, and then nothing is deployed.
@@ -67,6 +68,15 @@ on:
         description: See infrastructure_check.yml
         required: true
         type: string
+      provision-step:
+        description: See infrastructure_check.yml
+        required: true
+        type: string
+      provision-arguments:
+        description: See infrastructure_check.yml
+        required: false
+        type: string
+        default: ''
     outputs:
       run-id:
         description: See deployment_gate.yml
@@ -105,3 +115,5 @@ jobs:
       environment: ${{ inputs.environment }}
       record-resource-group: ${{ inputs.record-resource-group }}
       provision-script: ${{ inputs.provision-script }}
+      provision-step: ${{ inputs.provision-step }}
+      provision-arguments: ${{ inputs.provision-arguments }}

@@ -11,18 +11,34 @@ export function ringLetter(environment) {
   return name ? name[1][0].toLowerCase() : '';
 }
 
+const timeOf = ({ name, timestamp }) => {
+  const time = Date.parse(timestamp);
+  if (Number.isNaN(time)) throw new Error(`The deployment ${name} has no time that can be read.`);
+  return time;
+};
+
 /**
  * The newest record of ProvisioningRelease.ps1 among the deployments of a resource group, or undefined. A record is
  * "provisioning-<tag>-<commit>" (a run started) or "provisioned-<tag>-<commit>" (it finished).
  */
 export function newestRecord(deployments) {
   return (deployments ?? [])
-    .map(({ name, timestamp, state }) => {
-      const parts = /^(provisioning|provisioned)-(v\d+\.\d+\.\d+)-([0-9a-f]{12})$/.exec(name ?? '');
-      return parts && { finished: parts[1] === 'provisioned' && state === 'Succeeded', tag: parts[2], commit: parts[3], time: Date.parse(timestamp) };
+    .map((deployment) => {
+      const parts = /^(provisioning|provisioned)-(v\d+\.\d+\.\d+)-([0-9a-f]{12})$/.exec(deployment.name ?? '');
+      return parts && { finished: parts[1] === 'provisioned' && deployment.state === 'Succeeded', tag: parts[2], commit: parts[3], time: timeOf(deployment) };
     })
-    .filter((record) => record && !Number.isNaN(record.time))
+    .filter(Boolean)
     .sort((a, b) => b.time - a.time || Number(a.finished) - Number(b.finished))[0];
+}
+
+/**
+ * The name of a provisioning step that is newer than the record, or an empty string. A version from before the records, or an old
+ * checkout, provisions without leaving one: then the record is out of date. Only the product's own steps ("<step>-...") count, because
+ * Azure Policy and the templates of other products deploy into the same group. Without a step name nothing can be said.
+ */
+export function unrecordedRun(deployments, record, step) {
+  const newer = (deployments ?? []).filter((deployment) => step && deployment.name?.startsWith(`${step}-`) && timeOf(deployment) > record.time);
+  return newer[0]?.name ?? '';
 }
 
 /**
@@ -50,15 +66,16 @@ export function folderOf(script) {
 }
 
 /** What a person has to do, for the error. Only a release tag can be provisioned. */
-export function howToProvision({ refName, isRelease, script, ring }) {
+export function howToProvision({ refName, isRelease, script, args = '', ring }) {
   if (!isRelease) return `${refName} is not a release tag, and only a release tag can be provisioned: create the version first, provision ${ring} from it and deploy that tag.`;
-  return `Provision ${ring} from ${refName}: git fetch --tags && git switch --detach ${refName}, then ./${script}. Then use "Re-run all jobs".`;
+  return `Provision ${ring} from ${refName}: git fetch --tags && git switch --detach ${refName}, then ./${script}${args && ` ${args}`}. Then use "Re-run all jobs".`;
 }
 
 /** Why the code must not be deployed, or an empty string. */
-export function infrastructureProblem({ record, changed, refName, ring }) {
+export function infrastructureProblem({ record, unrecorded, changed, refName, ring }) {
   if (!record) return `${ring} has no record of the release tag it was provisioned from. It must be provisioned from a tag once.`;
-  if (!record.finished) return `The provisioning of ${ring} from ${record.tag} has not finished: it is still running, or it stopped with an error.`;
+  if (!record.finished) return `The provisioning of ${ring} from ${record.tag} has not finished. If it is still running, wait for it and then use "Re-run all jobs". If it stopped with an error, fix the cause first.`;
+  if (unrecorded) return `${ring} was provisioned again after ${record.tag}, by a version or a checkout that keeps no record (${unrecorded}), so its infrastructure is not known.`;
   if (!changed.length) return '';
   const shown = changed.slice(0, 5).join(', ') + (changed.length > 5 ? ` and ${changed.length - 5} more` : '');
   return `${ring} was provisioned from ${record.tag}, and ${refName} has different infrastructure: ${shown}.`;
