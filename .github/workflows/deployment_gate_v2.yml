@@ -1,0 +1,107 @@
+name: Deployment gate v2
+
+# deployment_gate.yml (the CI check and the approval, see there), and behind it the infrastructure check
+# (infrastructure_check.yml, EasyLife365/Operations#648). When the ring was provisioned with other infrastructure than this
+# version has, the call fails, so every job that needs the gate stays out without a condition of its own.
+#
+# It is a file of its own because the caller must grant id-token: write. GitHub refuses to start a run whose called workflow
+# asks for more than its caller grants, and the tags released before call deployment_gate.yml@main without it.
+#
+# Usage, for the gate of a deployment (its check at the start keeps calling deployment_gate.yml):
+#
+#   gate:
+#     name: Gate
+#     needs: [check, build]
+#     if: ...
+#     permissions: { actions: read, contents: read, id-token: write }
+#     uses: EasyLife365/.github/.github/workflows/deployment_gate_v2.yml@main
+#     with:
+#       approval-environment: Deployment Approval    # leave it out on Development
+#       require-green-ci: true                       # leave it out on Development
+#       emergency-reason: ${{ inputs.emergency-reason }}
+#       environment: Production
+#       record-resource-group: rg-<product>-p-core
+#       provision-script: _devops/automation/infrastructure/provision-environment-prod-locally.ps1
+#
+# The infrastructure is checked after the approval, because it signs in as the deploy identity of the ring. After
+# provisioning, use "Re-run all jobs": "Re-run failed jobs" keeps the old approval, and then nothing is deployed.
+# An emergency reason does not set the infrastructure check aside.
+
+on:
+  workflow_call:
+    inputs:
+      approval-environment:
+        description: See deployment_gate.yml
+        required: false
+        type: string
+        default: ''
+      require-green-ci:
+        description: See deployment_gate.yml
+        required: false
+        type: boolean
+        default: false
+      emergency-reason:
+        description: See deployment_gate.yml
+        required: false
+        type: string
+        default: ''
+      ci-workflow:
+        description: See deployment_gate.yml
+        required: false
+        type: string
+        default: ci.yml
+      package-artifacts:
+        description: See deployment_gate.yml
+        required: false
+        type: string
+        default: ''
+      environment:
+        description: See infrastructure_check.yml
+        required: true
+        type: string
+      record-resource-group:
+        description: See infrastructure_check.yml
+        required: true
+        type: string
+      provision-script:
+        description: See infrastructure_check.yml
+        required: true
+        type: string
+    outputs:
+      run-id:
+        description: See deployment_gate.yml
+        value: ${{ jobs.gate.outputs.run-id }}
+      approved-attempt:
+        description: See deployment_gate.yml
+        value: ${{ jobs.gate.outputs.approved-attempt }}
+
+permissions: {}
+
+jobs:
+  gate:
+    name: Gate
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/deployment_gate.yml
+    with:
+      approval-environment: ${{ inputs.approval-environment }}
+      require-green-ci: ${{ inputs.require-green-ci }}
+      emergency-reason: ${{ inputs.emergency-reason }}
+      ci-workflow: ${{ inputs.ci-workflow }}
+      package-artifacts: ${{ inputs.package-artifacts }}
+
+  infrastructure:
+    name: Infrastructure
+    needs: gate
+    # The deploy identity of the ring signs in here, so only the approval of this attempt counts. A ring without an approval is
+    # checked in every attempt: a skipped check would let the deploy jobs of a partial re-run through.
+    if: ${{ !cancelled() && needs.gate.result == 'success' && (inputs.approval-environment == '' || needs.gate.outputs.approved-attempt == github.run_attempt) }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/infrastructure_check.yml
+    with:
+      environment: ${{ inputs.environment }}
+      record-resource-group: ${{ inputs.record-resource-group }}
+      provision-script: ${{ inputs.provision-script }}

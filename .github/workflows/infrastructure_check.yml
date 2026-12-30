@@ -1,0 +1,98 @@
+name: Infrastructure check
+
+# Stops a code deployment when the ring was provisioned with other infrastructure than the version that is deployed
+# (EasyLife365/Operations#648). A person provisions a ring, from a release tag only: provision-environment.ps1 records the
+# tag in the product's resource group. This check reads the newest record and compares the infrastructure folder of that tag
+# with the one of this version:
+#
+#   the same                the deployment goes on, also when the ring was provisioned from an older tag
+#   different, no record,   it stops before any code is deployed, and says what to run
+#   or an unfinished run
+#
+# The parameter files of other rings, tests and Markdown files do not count. It changes nothing: the deploy identity of the ring only lists the
+# deployments of the resource group (Microsoft.Resources/deployments/read).
+#
+# deployment_gate_v2.yml runs it behind the approval. A workflow without that gate calls it directly, and its deploy jobs need it:
+#
+#   infrastructure:
+#     name: Infrastructure
+#     permissions: { contents: read, id-token: write }
+#     uses: EasyLife365/.github/.github/workflows/infrastructure_check.yml@main
+#     with:
+#       environment: Insiders
+#       record-resource-group: rg-<product>-i-core
+#       provision-script: _devops/automation/deployment/infrastructure/provision-environment-insiders-locally.ps1
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: The GitHub environment of the ring. Its AADAPPID, TENANTID and SUBSCRIPTIONID sign in to Azure
+        required: true
+        type: string
+      record-resource-group:
+        description: The resource group with the provisioning records of the product on this ring
+        required: true
+        type: string
+      provision-script:
+        description: The script a person runs to provision this ring. Its folder is the infrastructure that is compared
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: ${{ inputs.environment }}
+      # Nothing is deployed here: without this GitHub would record a deployment, and the release tools read the newest one as
+      # what the ring runs.
+      deployment: false
+    steps:
+      - name: Checkout the check script
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/infrastructure-check.mjs
+            scripts/lib/infrastructure-check.mjs
+            scripts/lib/deployment-gate.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Login via Azure CLI
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AADAPPID }}
+          tenant-id: ${{ vars.TENANTID }}
+          subscription-id: ${{ vars.SUBSCRIPTIONID }}
+
+      - name: Read the provisioning records
+        env:
+          RESOURCE_GROUP: ${{ inputs.record-resource-group }}
+          SUBSCRIPTION: ${{ vars.SUBSCRIPTIONID }}
+        run: |
+          if ! az deployment group list --subscription "${SUBSCRIPTION}" --resource-group "${RESOURCE_GROUP}" \
+            --query "[?starts_with(name, 'provision')].{name: name, timestamp: properties.timestamp, state: properties.provisioningState}" \
+            --output json --only-show-errors > "${RUNNER_TEMP}/records.json"; then
+            echo "::error title=Infrastructure check::The provisioning records in ${RESOURCE_GROUP} could not be read. Provision the ring from a release tag once: that also gives the deploy identity the right to read them. Nothing was deployed."
+            exit 1
+          fi
+
+      - name: Compare the infrastructure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+          RING: ${{ inputs.environment }}
+          PROVISION_SCRIPT: ${{ inputs.provision-script }}
+          RECORDS_FILE: ${{ runner.temp }}/records.json
+        run: node scripts/infrastructure-check.mjs
