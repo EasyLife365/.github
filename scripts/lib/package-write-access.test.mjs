@@ -99,7 +99,7 @@ test('nothing checked is not a pass', () => {
   assert.equal(evaluate([]).ok, false);
 });
 
-test('the messages name every refused package, the role and the repository, and say that nothing of the release was published', () => {
+test('the messages name every refused package, the role and the repository, and say that this run published nothing', () => {
   const lines = errorLines(evaluate([
     { name: 'EL.A', url: 'https://a', access: 'refused' },
     { name: 'EL.B', url: 'https://b', access: 'refused' },
@@ -107,10 +107,10 @@ test('the messages name every refused package, the role and the repository, and 
     { name: 'EL.D', url: 'https://d', access: 'write' },
   ]), 'EasyLife365/EasyLife365-Core');
   assert.equal(lines.length, 4);
-  assert.match(lines[0], /EL\.A refuses.*https:\/\/a.*give EasyLife365\/EasyLife365-Core the Write role/);
+  assert.match(lines[0], /EL\.A refuses.*https:\/\/a and check that EasyLife365\/EasyLife365-Core is the repository that publishes this package\. If it is, .*give it the Write role.*If it is not, .*rename the package/);
   assert.match(lines[1], /EL\.B refuses/);
-  assert.match(lines[2], /unknown whether EL\.C.*503.*check that EasyLife365\/EasyLife365-Core has the Write role.*organization owner/);
-  assert.match(lines[3], /No package of this release was published/);
+  assert.match(lines[2], /unknown whether EL\.C.*503.*https:\/\/c\. If EasyLife365\/EasyLife365-Core is the repository that publishes this package, .*check that it has the Write role.*organization owner/);
+  assert.match(lines[3], /This run published no package/);
 });
 
 test('the summary lists every package', () => {

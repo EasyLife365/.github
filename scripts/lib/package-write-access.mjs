@@ -82,12 +82,11 @@ export function evaluate(results) {
 }
 
 export function errorLines({ refused, published, unread }, repository) {
-  const role = (r) => `Open ${r.url}, choose Package settings > Manage Actions access`;
   return [
-    ...refused.map((r) => `${r.name} refuses a push from ${repository}. ${role(r)} and give ${repository} the Write role. ${WHO}`),
+    ...refused.map((r) => `${r.name} refuses a push from ${repository}. Open ${r.url} and check that ${repository} is the repository that publishes this package. If it is, choose Package settings > Manage Actions access and give it the Write role. ${WHO} If it is not, the name belongs to another library: rename the package and publish a new release.`),
     ...published.map((r) => `GitHub accepted the test push of ${r.name}, so its version ${r.version} was published again: somebody probably deleted it a moment ago. Open ${r.url} and delete that version again if it should be gone.`),
-    ...unread.map((r) => `It is unknown whether ${r.name} accepts a push: ${r.error}. Re-run the failed job. If it fails again: ${role(r)} and check that ${repository} has the Write role. ${WHO}`),
-    'No package of this release was published. Fix what is named above, then re-run the failed job.',
+    ...unread.map((r) => `It is unknown whether ${r.name} accepts a push: ${r.error}. Re-run the failed job. If it fails again, open ${r.url}. If ${repository} is the repository that publishes this package, choose Package settings > Manage Actions access and check that it has the Write role. ${WHO}`),
+    'This run published no package. Fix what is named above, then re-run the failed job.',
   ];
 }
 
