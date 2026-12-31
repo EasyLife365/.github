@@ -100,7 +100,7 @@ jobs:
             ./_devops/automation/notifications/synchronizeTemplates.ps1 -Ring $env:RING -SkipLogin -BackupOnly -BackupPath $env:BACKUP
           }
           catch {
-            Write-Host "::error title=Mail templates::The stored mail templates of $($env:RING) could not be saved, so nothing was uploaded: $("$_" -replace '\r?\n', ' ')"
+            Write-Host "::error title=Mail templates::Nothing was uploaded to $($env:RING): the run stopped while checking the templates or saving the stored ones: $("$_" -replace '\r?\n', ' ')"
             Write-Host 'Fix the cause and use "Re-run all jobs".'
             exit 1
           }
@@ -126,6 +126,6 @@ jobs:
           catch {
             Write-Host "::error title=Mail templates::The mail templates were not synced to $($env:RING): $("$_" -replace '\r?\n', ' ')"
             Write-Host 'Fix the cause and use "Re-run all jobs". If some templates were already uploaded, the ring holds old and new ones until then.'
-            Write-Host "The oldest mail-templates-before-* artifact of this run has the templates from before it. To restore them, download it and run synchronizeTemplates.ps1 -Ring $($env:RING) -Restore -BackupPath <folder>."
+            Write-Host "The oldest mail-templates-before-* artifact of this run has the templates from before it. The restore commands above name folders of this runner, which are gone after the job. To restore, download it and run synchronizeTemplates.ps1 -Ring $($env:RING) -Restore -BackupPath <folder>."
             exit 1
           }
