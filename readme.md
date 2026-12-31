@@ -97,6 +97,14 @@ feed fails the install with an authentication error; a library that needs one ta
   version that still calls it must also move its `build-and-release.yml` to `ci_react_publish_v2.yml` and grant
   `packages: write`.
 
+### When a NuGet push stops halfway
+
+The push goes package by package and stops at the first one the feed refuses. The run's summary page and an
+error then name that package, the reason, what was published and what to do next. A `409` means that the feed
+already has this version: no package setting has to be changed, publish a new release with the next version. A
+`403` means that the package does not give the repository the **Write** role. When the output does not show the
+package, the summary says so and names none.
+
 ### Package visibility
 
 Every package of the organization must be **internal**: the builds above read them with the job's own token, with no
@@ -689,5 +697,6 @@ Prerequisites, the rules the review applies, and the rollout order are documente
 | `scripts/pr-compliance.mjs` | The deterministic pull request checks run by `pr_compliance.yml` |
 | `scripts/pr-agent-review.mjs` | The agent-review check run by `pr_agent_review.yml` |
 | `scripts/keyvault-references.mjs` | Refreshes and checks the Key Vault references of a ring's apps; wrapped by the action `actions/keyvault-references`. See "Key Vault references after provisioning" |
+| `scripts/report-publish-failure.mjs` | Names the package that stopped a NuGet push; see "When a NuGet push stops halfway" |
 | `scripts/check-package-visibility.mjs` | The visibility check after a publish; see "Package visibility" |
 | `scripts/post-deploy-check.mjs` | The check after a deploy run by `post_deploy_check.yml` |

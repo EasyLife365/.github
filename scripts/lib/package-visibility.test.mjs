@@ -80,8 +80,17 @@ test('a public package is reported as an exposure, not as a routine change', () 
   assert.doesNotMatch(line, /Change visibility/);
 });
 
-test('the summary lists every package', () => {
-  assert.match(summary([{ name: 'a', visibility: 'internal' }, { name: 'b', error: 'x' }]), /\| a \| internal \|\n\| b \| not read: x \|/);
+test('the summary shows what needs a look first, with its link, and folds the rest away', () => {
+  const text = summary([{ name: 'a', visibility: 'internal', url: 'https://a' }, { name: 'b', error: 'x', url: 'https://b' }, { name: 'c', visibility: 'private', url: 'https://c' }]);
+  assert.match(text, /2 of 3 packages need a look/);
+  assert.match(text, /\| \[c\]\(https:\/\/c\) \| private \|\n\| \[b\]\(https:\/\/b\) \| not read: x \|/);
+  assert.match(text, /nothing to do \(1\)<\/summary>\n\n- a\n/);
+});
+
+test('the summary says that nothing has to be changed when every package is internal', () => {
+  const text = summary([{ name: 'a', visibility: 'internal' }, { name: 'b', visibility: 'internal' }]);
+  assert.match(text, /All 2 packages are internal\. No package setting has to be changed\./);
+  assert.doesNotMatch(text, /\| Package/);
 });
 
 test('after a publish that did not succeed, the advice is to repair the publish, not to re-run this job', () => {

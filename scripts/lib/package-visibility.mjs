@@ -76,7 +76,20 @@ export function errorLines({ wrong, unread }, published = true) {
   ];
 }
 
+/** What has to be changed comes first; the packages that are fine are folded away, so that none of them looks like a finding. */
 export function summary(results) {
-  const rows = results.map((r) => `| ${r.name} | ${r.error ? `not read: ${r.error}` : r.visibility} |`);
-  return ['### Package visibility', '', '| Package | Visibility |', '|---|---|', ...rows, ''].join('\n');
+  const { ok, wrong, unread } = evaluate(results);
+  const good = results.filter((r) => !r.error && r.visibility === REQUIRED_VISIBILITY);
+  const lines = ['### Package visibility', ''];
+  if (ok) {
+    lines.push(`All ${good.length} packages are ${REQUIRED_VISIBILITY}. No package setting has to be changed.`, '');
+  } else {
+    lines.push(`${wrong.length + unread.length} of ${results.length} packages need a look. The error of this job says what to do for each.`, '');
+    lines.push('| Package | Visibility |', '|---|---|');
+    lines.push(...[...wrong, ...unread].map((r) => `| [${r.name}](${r.url}) | ${r.error ? `not read: ${r.error}` : r.visibility} |`), '');
+  }
+  if (good.length > 0) {
+    lines.push(`<details><summary>${REQUIRED_VISIBILITY}, nothing to do (${good.length})</summary>`, '', ...good.map((r) => `- ${r.name}`), '', '</details>', '');
+  }
+  return lines.join('\n');
 }
