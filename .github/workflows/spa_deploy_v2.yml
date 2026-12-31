@@ -116,16 +116,18 @@ jobs:
               --permissions rwdl --expiry "$expiry" --https-only --only-show-errors -o tsv "$@"
           }
           # The identity may hold one of the two roles only, so the token is tried before it is used.
-          sas=$(sign --as-user --auth-mode login 2> "$RUNNER_TEMP/sign.log" || true)
+          log="$RUNNER_TEMP/sign.log"
+          sas=$(sign --as-user --auth-mode login 2> "$log" || true)
           if [ -n "$sas" ]; then
             mask "$sas"
             if ! az storage blob list --account-name "$ACCOUNT" --container-name "$CONTAINER" --sas-token "$sas" \
-              --num-results 1 --only-show-errors -o none 2> "$RUNNER_TEMP/sign.log"; then sas=''; fi
+              --num-results 1 --only-show-errors -o none 2> "$log"; then sas=''; fi
           fi
           if [ -z "$sas" ]; then
-            echo "The identity of this deployment has no access of its own to $ACCOUNT/$CONTAINER yet. Trying the account key."
+            echo "::warning::The identity of this deployment could not get access of its own to $ACCOUNT/$CONTAINER, so the account key is tried. The reason is in the log of this step."
+            cat "$log"
             sas=$(sign || true)
-            [ -n "$sas" ] || { echo "::error::No access token for $ACCOUNT/$CONTAINER. When the account has moved to another subscription, provision this product on this ring: that gives the identity its roles."; exit 1; }
+            [ -n "$sas" ] || { echo "::error::No access token for $ACCOUNT/$CONTAINER. When the account has moved to another subscription, provision this product on this ring: that gives the identity its roles. New roles can take some minutes, so try again before you look further."; exit 1; }
             mask "$sas"
           fi
           echo "sas=$sas" >> "$GITHUB_OUTPUT"
