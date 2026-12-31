@@ -1,17 +1,19 @@
 name: Infrastructure check
 
 # Stops a code deployment when the ring was provisioned with other infrastructure than the version that is deployed
-# (EasyLife365/Operations#648). A person provisions a ring, from a release tag only: provision-environment.ps1 records the
+# (EasyLife365/Operations#648). A person provisions Insiders and Production from a release tag only: provision-environment.ps1 records the
 # tag in the product's resource group. This check reads the newest record and compares the infrastructure folder of that tag
 # with the one of this version:
 #
 #   the same                the deployment goes on, also when the ring was provisioned from an older tag
 #   different, or a newer    the deployment goes on with a warning when this version is older and the ring had its infrastructure
-#   run did not finish      before: going back needs no provisioning. Insiders and Production need an emergency reason for it
+#   run did not finish      before: going back needs no provisioning, only an emergency reason
 #   otherwise different,    it stops before any code is deployed, and says what to run
 #   an unfinished run, no
 #   record, or a
 #   newer run without record
+#
+# Development is not checked. Released tags still make this call, so it passes there without signing in to Azure.
 #
 # With an emergency reason on a release tag (vX.Y.Z) none of this stops the deployment: the run shows a warning that says what is
 # wrong instead. Only a failed sign-in to Azure still stops it.
@@ -57,7 +59,7 @@ on:
         type: string
         default: ''
       emergency-reason:
-        description: Lets an older version, whose infrastructure the ring had before, be deployed without provisioning (Development needs no reason for that). In any other case, on a release tag, it turns the stop into a warning
+        description: Lets an older version, whose infrastructure the ring had before, be deployed without provisioning. In any other case, on a release tag, it turns the stop into a warning
         required: false
         type: string
         default: ''
@@ -82,9 +84,15 @@ jobs:
       # what the ring runs.
       deployment: false
     outputs:
-      attempt: ${{ steps.compare.outputs.attempt }}
+      attempt: ${{ steps.compare.outputs.attempt || steps.development.outputs.attempt }}
     steps:
+      - name: Nothing is checked on Development
+        id: development
+        if: ${{ endsWith(inputs.environment, 'Development') }}
+        run: echo "attempt=${GITHUB_RUN_ATTEMPT}" >> "${GITHUB_OUTPUT}"
+
       - name: Checkout the check script
+        if: ${{ !endsWith(inputs.environment, 'Development') }}
         uses: actions/checkout@v7
         with:
           repository: ${{ job.workflow_repository }}
@@ -97,6 +105,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Login via Azure CLI
+        if: ${{ !endsWith(inputs.environment, 'Development') }}
         uses: azure/login@v3
         with:
           client-id: ${{ vars.AADAPPID }}
@@ -104,6 +113,7 @@ jobs:
           subscription-id: ${{ vars.SUBSCRIPTIONID }}
 
       - name: Read the provisioning records
+        if: ${{ !endsWith(inputs.environment, 'Development') }}
         env:
           RESOURCE_GROUP: ${{ inputs.record-resource-group }}
           SUBSCRIPTION: ${{ vars.SUBSCRIPTIONID }}
@@ -124,6 +134,7 @@ jobs:
 
       - name: Compare the infrastructure
         id: compare
+        if: ${{ !endsWith(inputs.environment, 'Development') }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
