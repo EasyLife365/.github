@@ -11,20 +11,32 @@
  * it again, when the ring had its infrastructure before (wayBack and provenBy in the library). Development needs no reason
  * for that. The run shows a warning that says why it was let through.
  *
- * Everything that cannot be read stops the deployment.
+ * With EMERGENCY_REASON on a release tag nothing here stops the deployment: whatever would, also something that cannot be
+ * read, becomes a warning. Without it, everything that cannot be read stops the deployment.
  */
 
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { escapeCommand, plainText } from './lib/deployment-gate.mjs';
 import { changedFiles, folderOf, howToProvision, infrastructureFiles, infrastructureProblem, isOlderRelease, provenBy, recordsOf, ringLetter, unknownRun, unrecordedRun, wayBack } from './lib/infrastructure-check.mjs';
 
 const { GH_TOKEN, REPOSITORY, SHA, REF_NAME: refName, RING: ring, PROVISION_SCRIPT: script, RECORDS_FILE } = process.env;
+const args = process.env.PROVISION_ARGUMENTS ?? '';
 const API = process.env.GITHUB_API_URL || 'https://api.github.com';
 
 const summary = (line) => {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n\n`);
 };
-const stop = (message) => {
+// Stricter than the release tags of the gate: the provisioning script takes vX.Y.Z only.
+const isRelease = /^refs\/tags\/v\d+\.\d+\.\d+$/.test(process.env.GITHUB_REF ?? '');
+const reason = plainText(process.env.EMERGENCY_REASON);
+const stop = (problem, whatToDo = '') => {
+  if (reason && isRelease) {
+    const text = `${problem} The emergency reason sets this check aside, so ${refName} is deployed without provisioning. Check the product after the deployment: something that ${refName} needs can be missing on ${ring}. Provision ${ring} from ${refName} as soon as possible${folderOf(script) && `, with \`./${script}${args && ` ${args}`}\``}.`;
+    console.log(`::warning title=Emergency deployment without the infrastructure check::${escapeCommand(`${text} Emergency reason: ${reason}`)}`);
+    summary(`**Emergency deployment without the infrastructure check.** ${text} Emergency reason: \`${reason}\``);
+    process.exit(0);
+  }
+  const message = whatToDo ? `${problem} ${whatToDo}` : problem;
   console.log(`::error title=Infrastructure check::${escapeCommand(`${message} Nothing was deployed.`)}`);
   summary(`**Infrastructure check failed.** ${message} Nothing was deployed.`);
   process.exit(1);
@@ -64,21 +76,28 @@ async function filesAt(commit, folder, letter) {
   return files;
 }
 
+function readRecords() {
+  // The workflow leaves no file when Azure refused the read.
+  if (!existsSync(RECORDS_FILE)) stop(`The provisioning records of ${ring} could not be read from Azure: see the az error in the step before.`, `If ${ring} was never provisioned from a release tag, do that first with \`./${script}${args && ` ${args}`}\`, because it also gives the deploy identity the right to read them. Then use "Re-run all jobs".`);
+  try {
+    return JSON.parse(readFileSync(RECORDS_FILE, 'utf8'));
+  } catch (error) {
+    throw new Error(`The provisioning records of ${ring} could not be read: ${error.message}.`);
+  }
+}
+
 const folder = folderOf(script);
 const letter = ringLetter(ring);
 if (!folder) stop('provision-script must be the path of a provisioning script under _devops.');
 if (!letter) stop('environment must be the Development, Insiders or Production environment of the product.');
 
 try {
-  const deployments = JSON.parse(readFileSync(RECORDS_FILE, 'utf8'));
+  const deployments = readRecords();
   const records = recordsOf(deployments);
   const [record] = records;
   const unrecorded = record?.finished ? unrecordedRun(deployments, record, process.env.PROVISION_STEP) : '';
   const changed = record?.finished && !unrecorded ? changedFiles(await filesAt(record.commit, folder, letter), await filesAt(SHA, folder, letter)) : [];
   const problem = infrastructureProblem({ record, unrecorded, changed, refName, ring });
-  // Stricter than the release tags of the gate: the provisioning script takes vX.Y.Z only.
-  const isRelease = /^refs\/tags\/v\d+\.\d+\.\d+$/.test(process.env.GITHUB_REF ?? '');
-  const reason = plainText(process.env.EMERGENCY_REASON);
   // An old record that cannot be read proves nothing, and must not hide a later one that does.
   const sameAs = async (commit) => {
     try {
@@ -90,7 +109,7 @@ try {
   };
   const base = problem && isRelease ? wayBack({ records, deployments, step: process.env.PROVISION_STEP, refName }) : undefined;
   const back = Boolean(base) && (await provenBy({ records, sameAs, compare: async () => (await read(`compare/${(await commitOf(base.commit)).sha}...${SHA}?per_page=1`)).status }));
-  const state = record?.finished === false && back
+  const state = record?.finished === false && (back || (reason && isRelease))
     ? `The provisioning of ${ring} from ${record.tag} has not finished, so its infrastructure may be only partly in place. Make sure that no provisioning is running.`
     : problem;
   if (back && (letter === 'd' || reason)) {
@@ -99,11 +118,11 @@ try {
     summary(`**Going back to an older version.** ${message}${reason ? ` Emergency reason: \`${reason}\`` : ''}`);
     process.exit(0);
   }
-  const provision = howToProvision({ refName, isRelease, script, args: process.env.PROVISION_ARGUMENTS, ring });
+  const provision = howToProvision({ refName, isRelease, script, args, ring });
   if (problem && back) stop(`${state} You have two ways. If the deployment form has an emergency reason, start the deployment of ${refName} again and fill it in: nothing is provisioned then, and it also skips the wait for a green CI. Otherwise: ${provision}`);
   const unknown = record?.finished === false && isOlderRelease(refName, record.tag) ? unknownRun({ records, deployments, step: process.env.PROVISION_STEP }) : '';
-  if (unknown) stop(`${problem} Going back without provisioning is not possible: ${unknown} ran before this attempt and has no record of its own, so nobody knows what is on ${ring}. ${provision}`);
-  if (problem) stop(`${problem} ${provision}`);
+  if (unknown) stop(`${state} ${unknown} ran before this attempt and has no record of its own, so nobody knows what is on ${ring}.`, `Without an emergency reason, going back needs a provisioning first. ${provision}`);
+  if (problem) stop(state, provision);
   const line = `${ring} was provisioned from ${record.tag}, and its infrastructure is the same in ${refName}. It does not need to be provisioned again.${process.env.PROVISION_STEP ? '' : ' A later provisioning without a record would not be noticed here (provision-step is empty).'}`;
   console.log(line);
   summary(line);

@@ -13,6 +13,9 @@ name: Infrastructure check
 #   record, or a
 #   newer run without record
 #
+# With an emergency reason on a release tag (vX.Y.Z) none of this stops the deployment: the run shows a warning that says what is
+# wrong instead. Only a failed sign-in to Azure still stops it.
+#
 # The parameter files of other rings, tests and Markdown files do not count. It changes nothing: the deploy identity of the ring only lists the
 # deployments of the resource group (Microsoft.Resources/deployments/read).
 #
@@ -54,7 +57,7 @@ on:
         type: string
         default: ''
       emergency-reason:
-        description: Lets an older version, whose infrastructure the ring had before, be deployed without provisioning. It never lets a newer version pass. Development does not need it
+        description: Lets an older version, whose infrastructure the ring had before, be deployed without provisioning (Development needs no reason for that). In any other case, on a release tag, it turns the stop into a warning
         required: false
         type: string
         default: ''
@@ -105,10 +108,16 @@ jobs:
           RESOURCE_GROUP: ${{ inputs.record-resource-group }}
           SUBSCRIPTION: ${{ vars.SUBSCRIPTIONID }}
           PROVISION_SCRIPT: ${{ inputs.provision-script }}
+          EMERGENCY_REASON: ${{ inputs.emergency-reason }}
         run: |
           if ! az deployment group list --subscription "${SUBSCRIPTION}" --resource-group "${RESOURCE_GROUP}" \
             --query "[].{name: name, timestamp: properties.timestamp, state: properties.provisioningState}" \
             --output json --only-show-errors > "${RUNNER_TEMP}/records.json"; then
+            # The next step decides whether the reason counts: without the file it stops the deployment, or warns in an emergency.
+            if [ -n "${EMERGENCY_REASON}" ]; then
+              rm -f "${RUNNER_TEMP}/records.json"
+              exit 0
+            fi
             echo "::error title=Infrastructure check::The provisioning records in ${RESOURCE_GROUP} could not be read: see the az error above. If this ring was never provisioned from a release tag, do that first with ${PROVISION_SCRIPT}, because it also gives the deploy identity the right to read them. Then use Re-run all jobs. Nothing was deployed."
             exit 1
           fi
