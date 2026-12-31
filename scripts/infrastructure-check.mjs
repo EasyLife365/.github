@@ -8,8 +8,9 @@
  * the message), PROVISION_STEP (how the names of the steps of the product's template start), RECORDS_FILE (the deployments of the resource group as [{name, timestamp, state}]) and RETRY_SECONDS.
  *
  * EMERGENCY_REASON lets an older release go back onto a ring that was provisioned from a newer one, without provisioning
- * it again, when the ring had its infrastructure before (wayBack and provenBy in the library). Development needs no reason
- * for that. The run shows a warning that says why it was let through.
+ * it again, when the ring had its infrastructure before (wayBack and provenBy in the library). The run shows a warning that says why it was let through.
+ *
+ * The workflow does not run it for Development.
  *
  * With EMERGENCY_REASON on a release tag nothing here stops the deployment: whatever would, also something that cannot be
  * read, becomes a warning. Without it, everything that cannot be read stops the deployment.
@@ -112,10 +113,10 @@ try {
   const state = record?.finished === false && (back || (reason && isRelease))
     ? `The provisioning of ${ring} from ${record.tag} has not finished, so its infrastructure may be only partly in place. Make sure that no provisioning is running.`
     : problem;
-  if (back && (letter === 'd' || reason)) {
+  if (back && reason) {
     const message = `${state} ${refName} is older and is deployed without provisioning. Check the product after the deployment: a setting that only ${refName} needs can be missing. If so, provision ${ring} from ${refName}.`;
-    console.log(`::warning title=Going back to an older version::${escapeCommand(`${message}${reason ? ` Emergency reason: ${reason}` : ''}`)}`);
-    summary(`**Going back to an older version.** ${message}${reason ? ` Emergency reason: \`${reason}\`` : ''}`);
+    console.log(`::warning title=Going back to an older version::${escapeCommand(`${message} Emergency reason: ${reason}`)}`);
+    summary(`**Going back to an older version.** ${message} Emergency reason: \`${reason}\``);
     process.exit(0);
   }
   const provision = howToProvision({ refName, isRelease, script, args, ring });

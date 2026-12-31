@@ -3,6 +3,7 @@ name: Deployment gate v2
 # deployment_gate.yml (the CI check and the approval, see there), and behind it the infrastructure check
 # (infrastructure_check.yml, EasyLife365/Operations#648). When the ring was provisioned with other infrastructure than this
 # version has, the call fails, so every job that needs the gate stays out without a condition of its own.
+# Development is not checked: it can be provisioned from any checkout, and its code is deployed whatever it was provisioned from.
 #
 # It is a file of its own because the caller must grant id-token: write. GitHub refuses to start a run whose called workflow
 # asks for more than its caller grants, and the tags released before call deployment_gate.yml@main without it.
@@ -108,9 +109,8 @@ jobs:
   infrastructure:
     name: Infrastructure
     needs: gate
-    # The deploy identity of the ring signs in here, so only the approval of this attempt counts. A ring without an approval is
-    # checked whenever this job runs. "Re-run failed jobs" keeps the check of the earlier attempt there: use "Re-run all jobs".
-    if: ${{ !cancelled() && needs.gate.result == 'success' && (inputs.approval-environment == '' || needs.gate.outputs.approved-attempt == github.run_attempt) }}
+    # Not on Development. The deploy identity of the ring signs in here, so only the approval of this attempt counts.
+    if: ${{ !cancelled() && !endsWith(inputs.environment, 'Development') && needs.gate.result == 'success' && (inputs.approval-environment == '' || needs.gate.outputs.approved-attempt == github.run_attempt) }}
     permissions:
       contents: read
       id-token: write

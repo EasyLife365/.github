@@ -167,10 +167,6 @@ test('going back needs no provisioning, with an emergency reason', async () => {
   stops(await check(older), /two ways.*emergency reason.*Provision Production from v1\.22\.5/);
 });
 
-test('Development goes back without a reason', async () => {
-  passesWithWarning(await check({ records: newer, trees: different, comparison: 'behind', env: { RING: 'Development' } }), /v1\.22\.5 is older/);
-});
-
 test('a hotfix made after the newer release passes only when the ring was provisioned from it before', async () => {
   const hotfix = { trees: different, comparison: 'diverged', env: reason };
   setAside(await check({ ...hotfix, records: newer }), /different infrastructure/);
@@ -223,14 +219,14 @@ test('without a reason the error after a failed provisioning names the two ways 
 
 test('a version between the last finished and a failed provisioning stops', async () => {
   const failed = record('provisioning', 'v1.23.0', NEW, '05');
-  for (const [env, expected] of [[reason, setAside], [{ RING: 'Development' }, stops]]) {
+  for (const [env, expected] of [[reason, setAside], [{}, stops]]) {
     expected(await check({ records: [record('provisioned', 'v1.21.8', OLD, '01'), failed], comparison: 'ahead', env }), /has not finished/);
     expected(await check({ records: [failed], comparison: 'behind', env }), /has not finished/);
   }
 });
 
 test('only an emergency reason lets a newer version onto older infrastructure', async () => {
-  for (const [env, expected] of [[reason, setAside], [{ RING: 'Development' }, stops], [{ EMERGENCY_REASON: ' \u00a0\n' }, stops]]) {
+  for (const [env, expected] of [[reason, setAside], [{}, stops], [{ EMERGENCY_REASON: ' \u00a0\n' }, stops]]) {
     expected(await check({ records: provisioned, trees: different, comparison: 'ahead', env }), /v1\.21\.8.*main\.bicep/);
     // Also when the ring once had the newer version and was provisioned back.
     expected(await check({ records: [record('provisioned', 'v1.22.5', NEW, '00'), ...provisioned], trees: different, comparison: 'ahead', env }), /v1\.21\.8/);
@@ -289,11 +285,20 @@ test('whatever cannot be read stops', async () => {
   stops(await check({ records: provisioned, env: { PROVISION_SCRIPT: '../x.ps1' } }), /provision-script must be/);
 });
 
+test('nothing is checked on Development, whichever workflow asks', () => {
+  const workflow = (name) => readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  assert.match(workflow('deployment_gate_v2').split('  infrastructure:\n')[1], /^ {4}if: .*!endsWith\(inputs\.environment, 'Development'\) && /m);
+  const [first, ...others] = workflow('infrastructure_check').split('    steps:\n')[1].split(/^ {6}- name: /m).filter((step) => step.trim());
+  assert.match(first, /if: \$\{\{ endsWith\(inputs\.environment, 'Development'\) \}\}\n\s+run: echo "attempt=/);
+  assert.equal(others.length, 4);
+  for (const step of others) assert.match(step, /if: \$\{\{ !endsWith\(inputs\.environment, 'Development'\) \}\}/, step);
+  assert.match(workflow('infrastructure_check'), /attempt: \$\{\{ steps\.compare\.outputs\.attempt \|\| steps\.development\.outputs\.attempt \}\}/);
+});
+
 test('the workflows stop the deploy jobs and ask for no approval of their own', () => {
   const workflow = (name) => readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   const v2 = workflow('deployment_gate_v2');
   assert.match(v2, /needs: gate/);
-  // A partial re-run on Development must not skip the check and deploy.
   assert.match(v2, /if: .*inputs\.approval-environment == '' \|\| needs\.gate\.outputs\.approved-attempt == github\.run_attempt/);
   assert.match(v2, /approved-attempt[\s\S]*jobs\.gate\.outputs\.approved-attempt/);
   // Every input of the gate is passed on, so a caller can change from the one to the other.
