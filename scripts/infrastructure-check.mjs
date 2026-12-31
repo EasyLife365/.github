@@ -48,10 +48,15 @@ async function read(path) {
   throw new Error(`Could not read ${path.split('?')[0]}: ${problem}.`);
 }
 
-async function filesAt(commit, folder, letter) {
-  const { sha, commit: found } = await read(`commits/${commit}`);
+async function commitOf(commit) {
+  const answer = await read(`commits/${commit}`);
   // GitHub also takes the name of a branch or a tag here, and somebody could create one that looks like the commit of a record.
-  if (!sha?.startsWith(commit)) throw new Error(`${commit} is not a commit.`);
+  if (!answer.sha?.startsWith(commit)) throw new Error(`${commit} is not a commit.`);
+  return answer;
+}
+
+async function filesAt(commit, folder, letter) {
+  const { commit: found } = await commitOf(commit);
   const { tree, truncated } = await read(`git/trees/${found.tree.sha}?recursive=1`);
   if (truncated) throw new Error(`The file list of ${commit} is cut off.`);
   const files = infrastructureFiles(tree, folder, letter);
@@ -74,17 +79,20 @@ try {
   // Stricter than the release tags of the gate: the provisioning script takes vX.Y.Z only.
   const isRelease = /^refs\/tags\/v\d+\.\d+\.\d+$/.test(process.env.GITHUB_REF ?? '');
   const reason = plainText(process.env.EMERGENCY_REASON);
-  const base = problem && isRelease ? wayBack({ records, unrecorded, refName }) : undefined;
-  const back = Boolean(base) && (await provenBy({ records, sha: SHA, compare: async () => (await read(`compare/${base.commit}...${SHA}?per_page=1`)).status }));
+  const sameAs = async (commit) => !changedFiles(await filesAt(commit, folder, letter), await filesAt(SHA, folder, letter)).length;
+  const base = problem && isRelease ? wayBack({ records, deployments, step: process.env.PROVISION_STEP, refName }) : undefined;
+  const back = Boolean(base) && (await provenBy({ records, sameAs, compare: async () => (await read(`compare/${(await commitOf(base.commit)).sha}...${SHA}?per_page=1`)).status }));
+  const state = record?.finished === false && back
+    ? `The provisioning of ${ring} from ${record.tag} has not finished, so its infrastructure may be only partly in place. Make sure that no provisioning is running.`
+    : problem;
   if (back && (letter === 'd' || reason)) {
-    const state = record.finished ? problem : `The provisioning of ${ring} from ${record.tag} has not finished, so its infrastructure may be only partly in place.`;
     const message = `${state} ${refName} is older and is deployed without provisioning. Check the product after the deployment: a setting that only ${refName} needs can be missing. If so, provision ${ring} from ${refName}.`;
     console.log(`::warning title=Going back to an older version::${escapeCommand(`${message}${reason ? ` Emergency reason: ${reason}` : ''}`)}`);
     summary(`**Going back to an older version.** ${message}${reason ? ` Emergency reason: \`${reason}\`` : ''}`);
     process.exit(0);
   }
   const provision = howToProvision({ refName, isRelease, script, args: process.env.PROVISION_ARGUMENTS, ring });
-  if (problem && back) stop(`${problem} You have two ways. The fast one: start the deployment of ${refName} again and fill in the emergency reason of its form, which also skips the wait for a green CI. Then nothing is provisioned. The other one: ${provision}`);
+  if (problem && back) stop(`${state} You have two ways. If the deployment form has an emergency reason, start the deployment of ${refName} again and fill it in: nothing is provisioned then, and it also skips the wait for a green CI. Otherwise: ${provision}`);
   if (problem) stop(`${problem} ${provision}`);
   const line = `${ring} was provisioned from ${record.tag}, and its infrastructure is the same in ${refName}. It does not need to be provisioned again.${process.env.PROVISION_STEP ? '' : ' A later provisioning without a record would not be noticed here (provision-step is empty).'}`;
   console.log(line);

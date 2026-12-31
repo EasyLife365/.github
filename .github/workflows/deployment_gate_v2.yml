@@ -43,7 +43,7 @@ on:
         type: boolean
         default: false
       emergency-reason:
-        description: See deployment_gate.yml. It also lets an older version be deployed without provisioning (infrastructure_check.yml)
+        description: See deployment_gate.yml. It also lets an older version, whose infrastructure the ring had before, be deployed without provisioning (infrastructure_check.yml)
         required: false
         type: string
         default: ''

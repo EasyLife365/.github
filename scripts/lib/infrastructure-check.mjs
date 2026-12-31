@@ -18,14 +18,9 @@ const timeOf = ({ name, timestamp }) => {
 };
 
 /**
- * The newest record of ProvisioningRelease.ps1 among the deployments of a resource group, or undefined. A record is
+ * The records of ProvisioningRelease.ps1 among the deployments of a resource group, the newest first. A record is
  * "provisioning-<tag>-<commit>" (a run started) or "provisioned-<tag>-<commit>" (it finished).
  */
-export function newestRecord(deployments) {
-  return recordsOf(deployments)[0];
-}
-
-/** All records, the newest first. */
 export function recordsOf(deployments) {
   return (deployments ?? [])
     .map((deployment) => {
@@ -39,10 +34,10 @@ export function recordsOf(deployments) {
 /**
  * The name of a provisioning step that is newer than the record, or an empty string. A version from before the records, or an old
  * checkout, provisions without leaving one: then the record is out of date. Only the product's own steps ("<step>-...") count, because
- * Azure Policy and the templates of other products deploy into the same group. Without a step name nothing can be said.
+ * Azure Policy and the templates of other products deploy into the same group. Without a step name nothing can be said. The steps from "before" on belong to another run.
  */
-export function unrecordedRun(deployments, record, step) {
-  const newer = (deployments ?? []).filter((deployment) => step && deployment.name?.startsWith(`${step}-`) && timeOf(deployment) > record.time);
+export function unrecordedRun(deployments, record, step, before = Infinity) {
+  const newer = (deployments ?? []).filter((deployment) => step && deployment.name?.startsWith(`${step}-`) && timeOf(deployment) > record.time && timeOf(deployment) < before);
   return newer[0]?.name ?? '';
 }
 
@@ -90,19 +85,25 @@ export function isOlderRelease(refName, recordTag) {
  * newest record and not newer than that one. A provisioning that failed half way says nothing about what is on the ring.
  * The version numbers alone do not prove that the ring has what refName needs: see provenBy.
  */
-export function wayBack({ records, unrecorded, refName }) {
+export function wayBack({ records, deployments, step, refName }) {
   const finished = records.find((record) => record.finished);
-  if (!finished || unrecorded || !isOlderRelease(refName, records[0].tag)) return undefined;
+  if (!finished || !isOlderRelease(refName, records[0].tag)) return undefined;
+  // A run without a record between that one and the next: nobody knows what is on the ring.
+  const next = records.filter((record) => record.time > finished.time).at(-1);
+  if (unrecordedRun(deployments, finished, step, next?.time)) return undefined;
   return refName === finished.tag || isOlderRelease(refName, finished.tag) ? finished : undefined;
 }
 
 /**
- * Whether the ring had the infrastructure of this commit: it was provisioned from it before, or the last finished provisioning
+ * Whether the ring had the infrastructure of this commit: one of the last ten versions it was provisioned from has the same files
+ * (sameAs; also a hotfix that was deployed without provisioning, because it changed no infrastructure), or the last finished provisioning
  * contains it (compare asks GitHub how the commit stands to that of the record: "behind" or "identical"). A hotfix that was made after the
- * newer release has a lower number and is neither, so it needs its own provisioning.
+ * newer release and changes the infrastructure has a lower number and is neither, so it needs its own provisioning.
  */
-export async function provenBy({ records, sha, compare }) {
-  return records.some((record) => record.finished && sha.startsWith(record.commit)) || ['behind', 'identical'].includes(await compare());
+export async function provenBy({ records, sameAs, compare }) {
+  const commits = [...new Set(records.filter((record) => record.finished).map((record) => record.commit))].slice(0, 10);
+  for (const commit of commits) if (await sameAs(commit)) return true;
+  return ['behind', 'identical'].includes(await compare());
 }
 
 /** Why the code must not be deployed, or an empty string. */
