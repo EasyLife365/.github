@@ -81,6 +81,17 @@ export function isOlderRelease(refName, recordTag) {
 }
 
 /**
+ * The name of a step after the last provisioning that finished and before the next record (if there is one), or an empty string:
+ * a run without a record, or the
+ * first of several failed attempts, because a new attempt replaces the record of the one before. Nobody knows what such a run left on the ring.
+ */
+export function unknownRun({ records, deployments, step }) {
+  const finished = records.find((record) => record.finished);
+  const next = finished && records.filter((record) => record.time > finished.time).at(-1);
+  return finished ? unrecordedRun(deployments, finished, step, next?.time) : '';
+}
+
+/**
  * The record that makes going back possible, or undefined: the newest provisioning that finished, when refName is older than the
  * newest record and not newer than that one. A provisioning that failed half way says nothing about what is on the ring.
  * The version numbers alone do not prove that the ring has what refName needs: see provenBy.
@@ -88,22 +99,21 @@ export function isOlderRelease(refName, recordTag) {
 export function wayBack({ records, deployments, step, refName }) {
   const finished = records.find((record) => record.finished);
   if (!finished || !isOlderRelease(refName, records[0].tag)) return undefined;
-  // A run without a record between that one and the next: nobody knows what is on the ring.
-  const next = records.filter((record) => record.time > finished.time).at(-1);
-  if (unrecordedRun(deployments, finished, step, next?.time)) return undefined;
+  if (unknownRun({ records, deployments, step })) return undefined;
   return refName === finished.tag || isOlderRelease(refName, finished.tag) ? finished : undefined;
 }
 
 /**
- * Whether the ring had the infrastructure of this commit: one of the last ten versions it was provisioned from has the same files
- * (sameAs; also a hotfix that was deployed without provisioning, because it changed no infrastructure), or the last finished provisioning
- * contains it (compare asks GitHub how the commit stands to that of the record: "behind" or "identical"). A hotfix that was made after the
+ * Whether the ring had the infrastructure of this commit: the last finished provisioning contains it (compare asks GitHub how the commit
+ * stands to that of the record: "behind" or "identical"), or one of the last ten versions it was provisioned from has the same files
+ * (sameAs; also a hotfix that was deployed without provisioning, because it changed no infrastructure). A hotfix that was made after the
  * newer release and changes the infrastructure has a lower number and is neither, so it needs its own provisioning.
  */
 export async function provenBy({ records, sameAs, compare }) {
+  if (['behind', 'identical'].includes(await compare())) return true;
   const commits = [...new Set(records.filter((record) => record.finished).map((record) => record.commit))].slice(0, 10);
   for (const commit of commits) if (await sameAs(commit)) return true;
-  return ['behind', 'identical'].includes(await compare());
+  return false;
 }
 
 /** Why the code must not be deployed, or an empty string. */

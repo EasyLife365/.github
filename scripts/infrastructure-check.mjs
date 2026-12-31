@@ -16,7 +16,7 @@
 
 import { appendFileSync, readFileSync } from 'node:fs';
 import { escapeCommand, plainText } from './lib/deployment-gate.mjs';
-import { changedFiles, folderOf, howToProvision, infrastructureFiles, infrastructureProblem, provenBy, recordsOf, ringLetter, unrecordedRun, wayBack } from './lib/infrastructure-check.mjs';
+import { changedFiles, folderOf, howToProvision, infrastructureFiles, infrastructureProblem, isOlderRelease, provenBy, recordsOf, ringLetter, unknownRun, unrecordedRun, wayBack } from './lib/infrastructure-check.mjs';
 
 const { GH_TOKEN, REPOSITORY, SHA, REF_NAME: refName, RING: ring, PROVISION_SCRIPT: script, RECORDS_FILE } = process.env;
 const API = process.env.GITHUB_API_URL || 'https://api.github.com';
@@ -79,7 +79,15 @@ try {
   // Stricter than the release tags of the gate: the provisioning script takes vX.Y.Z only.
   const isRelease = /^refs\/tags\/v\d+\.\d+\.\d+$/.test(process.env.GITHUB_REF ?? '');
   const reason = plainText(process.env.EMERGENCY_REASON);
-  const sameAs = async (commit) => !changedFiles(await filesAt(commit, folder, letter), await filesAt(SHA, folder, letter)).length;
+  // An old record that cannot be read proves nothing, and must not hide a later one that does.
+  const sameAs = async (commit) => {
+    try {
+      return !changedFiles(await filesAt(commit, folder, letter), await filesAt(SHA, folder, letter)).length;
+    } catch (error) {
+      console.log(`${commit} is left out: ${error.message}`);
+      return false;
+    }
+  };
   const base = problem && isRelease ? wayBack({ records, deployments, step: process.env.PROVISION_STEP, refName }) : undefined;
   const back = Boolean(base) && (await provenBy({ records, sameAs, compare: async () => (await read(`compare/${(await commitOf(base.commit)).sha}...${SHA}?per_page=1`)).status }));
   const state = record?.finished === false && back
@@ -93,6 +101,8 @@ try {
   }
   const provision = howToProvision({ refName, isRelease, script, args: process.env.PROVISION_ARGUMENTS, ring });
   if (problem && back) stop(`${state} You have two ways. If the deployment form has an emergency reason, start the deployment of ${refName} again and fill it in: nothing is provisioned then, and it also skips the wait for a green CI. Otherwise: ${provision}`);
+  const unknown = record?.finished === false && isOlderRelease(refName, record.tag) ? unknownRun({ records, deployments, step: process.env.PROVISION_STEP }) : '';
+  if (unknown) stop(`${problem} Going back without provisioning is not possible: ${unknown} ran before this attempt and has no record of its own, so nobody knows what is on ${ring}. ${provision}`);
   if (problem) stop(`${problem} ${provision}`);
   const line = `${ring} was provisioned from ${record.tag}, and its infrastructure is the same in ${refName}. It does not need to be provisioned again.${process.env.PROVISION_STEP ? '' : ' A later provisioning without a record would not be noticed here (provision-step is empty).'}`;
   console.log(line);

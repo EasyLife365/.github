@@ -27,7 +27,7 @@ name: Deployment gate v2
 # The infrastructure is checked after the approval, because it signs in as the deploy identity of the ring. After
 # provisioning, use "Re-run all jobs": "Re-run failed jobs" keeps the old approval, and then nothing is deployed.
 # An emergency reason sets the infrastructure check aside only for going back: to an older version whose infrastructure the
-# ring had before. A newer version, and a new hotfix of an older one, still need their infrastructure first.
+# ring had before. A newer version, and a new hotfix that changes the infrastructure, still need a provisioning first.
 
 on:
   workflow_call:
