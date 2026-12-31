@@ -6,10 +6,11 @@ name: Infrastructure check
 # with the one of this version:
 #
 #   the same                the deployment goes on, also when the ring was provisioned from an older tag
-#   different, and this     the deployment goes on with a warning, so going back needs no provisioning. Insiders and Production
-#   version is older        need an emergency reason for it, Development does not
-#   different, no record,   it stops before any code is deployed, and says what to run
-#   an unfinished run, or a
+#   different, or a newer    the deployment goes on with a warning when this version is older and the ring had its infrastructure
+#   run did not finish      before: going back needs no provisioning. Insiders and Production need an emergency reason for it
+#   otherwise different,    it stops before any code is deployed, and says what to run
+#   an unfinished run, no
+#   record, or a
 #   newer run without record
 #
 # The parameter files of other rings, tests and Markdown files do not count. It changes nothing: the deploy identity of the ring only lists the
@@ -26,6 +27,7 @@ name: Infrastructure check
 #       record-resource-group: rg-<product>-i-core
 #       provision-script: _devops/automation/deployment/infrastructure/provision-environment-insiders-locally.ps1
 #       provision-step: <product>
+#       emergency-reason: ${{ inputs.emergency-reason }}
 
 on:
   workflow_call:
@@ -52,7 +54,7 @@ on:
         type: string
         default: ''
       emergency-reason:
-        description: Lets a version that is older than the one the ring was provisioned from be deployed without provisioning. It never lets a newer version pass
+        description: Lets an older version, whose infrastructure the ring had before, be deployed without provisioning. It never lets a newer version pass. Development does not need it
         required: false
         type: string
         default: ''

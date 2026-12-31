@@ -82,10 +82,11 @@ test('the error names both tags and the command', () => {
 });
 
 // The whole script against a small GitHub.
-async function check({ records, ref = 'refs/tags/v1.22.5', trees, oldSha = OLD, env = {} }) {
+async function check({ records, ref = 'refs/tags/v1.22.5', trees, oldSha = OLD, comparison, env = {} }) {
   const answers = {
     [`/repos/o/r/commits/${OLD.slice(0, 12)}`]: { sha: oldSha, commit: { tree: { sha: 'told' } } },
     [`/repos/o/r/commits/${NEW}`]: { sha: NEW, commit: { tree: { sha: 'tnew' } } },
+    [`/repos/o/r/compare/${OLD.slice(0, 12)}...${NEW}?per_page=1`]: comparison && { status: comparison },
     '/repos/o/r/git/trees/told?recursive=1': { tree: trees?.[0] ?? [blob(`${folder}/main.bicep`, '1')] },
     '/repos/o/r/git/trees/tnew?recursive=1': { tree: trees?.[1] ?? [blob(`${folder}/main.bicep`, '1')], truncated: trees?.truncated },
   };
@@ -143,29 +144,61 @@ test('versions are compared as numbers', () => {
   for (const [a, b] of [['v1.0.0', 'v1.0.0'], ['main', 'v1.0.0'], ['v1.0.0-rc1', 'v1.0.1'], ['v1.0.0', undefined]]) assert.equal(isOlderRelease(a, b), false, `${a} ${b}`);
 });
 
+const reason = { EMERGENCY_REASON: 'Sign-in fails' };
+
 test('going back needs no provisioning, with an emergency reason', async () => {
-  passesWithWarning(await check({ records: newer, trees: different, env: { EMERGENCY_REASON: 'Sign-in fails' } }), /v1\.23\.0.*main\.bicep.*Sign-in fails/);
-  stops(await check({ records: newer, trees: different }), /go back at once.*emergency reason/);
+  const older = { records: newer, trees: different, comparison: 'behind' };
+  passesWithWarning(await check({ ...older, env: reason }), /v1\.23\.0.*main\.bicep.*Sign-in fails/);
+  passesWithWarning(await check({ ...older, env: { ...reason, RING: 'Insiders' } }), /Insiders was provisioned/);
+  stops(await check(older), /two ways.*emergency reason.*Provision Production from v1\.22\.5/);
 });
 
 test('Development goes back without a reason', async () => {
-  passesWithWarning(await check({ records: newer, trees: different, env: { RING: 'Development' } }), /v1\.22\.5 is older/);
+  passesWithWarning(await check({ records: newer, trees: different, comparison: 'behind', env: { RING: 'Development' } }), /v1\.22\.5 is older/);
 });
 
-test('a newer provisioning that failed does not block the way back', async () => {
-  passesWithWarning(await check({ records: [record('provisioning', 'v1.23.0', OLD, '05')], env: { EMERGENCY_REASON: 'x' } }), /has not finished/);
+test('a hotfix made after the newer release passes only when the ring was provisioned from it before', async () => {
+  const hotfix = { trees: different, comparison: 'diverged', env: reason };
+  stops(await check({ ...hotfix, records: newer }), /different infrastructure/);
+  passesWithWarning(await check({ ...hotfix, records: [record('provisioned', 'v1.22.5', NEW, '00'), ...newer] }), /v1\.22\.5 is older/);
+});
+
+test('a newer provisioning that failed does not block the way back to what was there', async () => {
+  const failed = record('provisioning', 'v1.23.0', OLD, '05');
+  const result = await check({ records: [record('provisioned', 'v1.22.5', NEW, '01'), failed], comparison: 'diverged', env: reason });
+  passesWithWarning(result, /v1\.23\.0 has not finished, so its infrastructure may be only partly/);
+  assert.doesNotMatch(result.output, /wait for it/);
+});
+
+test('a version between the last finished and a failed provisioning stops', async () => {
+  const failed = record('provisioning', 'v1.23.0', NEW, '05');
+  for (const env of [reason, { RING: 'Development' }]) {
+    stops(await check({ records: [record('provisioned', 'v1.21.8', OLD, '01'), failed], comparison: 'ahead', env }), /has not finished/);
+    stops(await check({ records: [failed], comparison: 'behind', env }), /has not finished/);
+  }
 });
 
 test('an emergency reason never lets a newer version onto older infrastructure', async () => {
-  stops(await check({ records: provisioned, trees: different, env: { EMERGENCY_REASON: 'x' } }), /v1\.21\.8/);
-  stops(await check({ records: provisioned, trees: different, env: { RING: 'Development' } }), /v1\.21\.8/);
+  for (const env of [reason, { RING: 'Development' }]) {
+    stops(await check({ records: provisioned, trees: different, comparison: 'ahead', env }), /v1\.21\.8/);
+    // Also not when the ring once had the newer version and was provisioned back.
+    stops(await check({ records: [record('provisioned', 'v1.22.5', NEW, '00'), ...provisioned], trees: different, comparison: 'ahead', env }), /v1\.21\.8/);
+  }
 });
 
 test('an emergency reason does not replace a missing record, a run without a record or a release tag', async () => {
-  const env = { EMERGENCY_REASON: 'x', PROVISION_STEP: 'app' };
-  stops(await check({ records: [], env }), /provisioned from a tag once/);
-  stops(await check({ records: [...newer, { name: 'app-alerts-abc', timestamp: '2026-12-30T10:07:00Z', state: 'Succeeded' }], env }), /provisioned again/);
-  stops(await check({ records: newer, trees: different, ref: 'refs/heads/main', env }), /not a release tag/);
+  const env = { ...reason, PROVISION_STEP: 'app' };
+  const older = { records: newer, trees: different, comparison: 'behind', env };
+  stops(await check({ ...older, records: [] }), /provisioned from a tag once/);
+  stops(await check({ ...older, records: [...newer, { name: 'app-alerts-abc', timestamp: '2026-12-30T10:07:00Z', state: 'Succeeded' }] }), /provisioned again/);
+  stops(await check({ ...older, ref: 'refs/heads/v1.22.5' }), /not a release tag/);
+  stops(await check({ ...older, comparison: undefined }), /Could not read compare/);
+});
+
+test('the workflows pass the reason on to the check', () => {
+  const read = (name) => readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8').replace(/\r/g, '');
+  assert.match(read('deployment_gate_v2.yml').split('uses: ./.github/workflows/infrastructure_check.yml')[1], /emergency-reason: \$\{\{ inputs\.emergency-reason \}\}/);
+  assert.match(read('infrastructure_check.yml').split('id: compare')[1], /EMERGENCY_REASON: \$\{\{ inputs\.emergency-reason \}\}/);
 });
 
 test('no record, an unfinished run and a branch stop', async () => {

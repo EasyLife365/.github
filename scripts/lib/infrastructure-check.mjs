@@ -22,13 +22,18 @@ const timeOf = ({ name, timestamp }) => {
  * "provisioning-<tag>-<commit>" (a run started) or "provisioned-<tag>-<commit>" (it finished).
  */
 export function newestRecord(deployments) {
+  return recordsOf(deployments)[0];
+}
+
+/** All records, the newest first. */
+export function recordsOf(deployments) {
   return (deployments ?? [])
     .map((deployment) => {
       const parts = /^(provisioning|provisioned)-(v\d+\.\d+\.\d+)-([0-9a-f]{12})$/.exec(deployment.name ?? '');
       return parts && { finished: parts[1] === 'provisioned' && deployment.state === 'Succeeded', tag: parts[2], commit: parts[3], time: timeOf(deployment) };
     })
     .filter(Boolean)
-    .sort((a, b) => b.time - a.time || Number(a.finished) - Number(b.finished))[0];
+    .sort((a, b) => b.time - a.time || Number(a.finished) - Number(b.finished));
 }
 
 /**
@@ -81,14 +86,23 @@ export function isOlderRelease(refName, recordTag) {
 }
 
 /**
- * Whether going back may set the problem aside: an older release on a ring that was provisioned from a newer one. The new
- * infrastructure stays, so the way back needs no provisioning. Insiders and Production need the emergency reason for it. A
- * newer release on older infrastructure always stops (the incident of EasyLife365/Operations#647), and so does infrastructure
- * nobody can name: no record, or a later run without one.
+ * The record that makes going back possible, or undefined: the newest provisioning that finished, when refName is older than the
+ * newest record and not newer than that one. A provisioning that failed half way says nothing about what is on the ring.
+ * The version numbers alone do not prove that the ring has what refName needs: see provenBy.
  */
-export function goingBack({ record, unrecorded, refName, letter, reason }) {
-  const older = Boolean(record) && !unrecorded && isOlderRelease(refName, record.tag);
-  return { older, allowed: older && (letter === 'd' || Boolean(reason)) };
+export function wayBack({ records, unrecorded, refName }) {
+  const finished = records.find((record) => record.finished);
+  if (!finished || unrecorded || !isOlderRelease(refName, records[0].tag)) return undefined;
+  return refName === finished.tag || isOlderRelease(refName, finished.tag) ? finished : undefined;
+}
+
+/**
+ * Whether the ring had the infrastructure of this commit: it was provisioned from it before, or the last finished provisioning
+ * contains it (compare asks GitHub how the commit stands to that of the record: "behind" or "identical"). A hotfix that was made after the
+ * newer release has a lower number and is neither, so it needs its own provisioning.
+ */
+export async function provenBy({ records, sha, compare }) {
+  return records.some((record) => record.finished && sha.startsWith(record.commit)) || ['behind', 'identical'].includes(await compare());
 }
 
 /** Why the code must not be deployed, or an empty string. */
