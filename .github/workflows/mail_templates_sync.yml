@@ -1,0 +1,120 @@
+name: Mail templates sync
+
+# Uploads the mail templates of the version that is deployed to the Notification service of the ring (EasyLife365/Operations#791),
+# so that the mails match the code and nobody has to run the sync by hand. It runs the product's own sync script, which checks every
+# template first, saves the stored ones, and stops at the first error.
+#
+# A deployment calls it behind its gate, and every job that deploys code needs it. New templates go first, because new code can use a
+# template that the ring does not have yet:
+#
+#   templates:
+#     name: Mail templates
+#     needs: [gate]
+#     if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.approved-attempt == github.run_attempt }}
+#     permissions: { contents: read, id-token: write }
+#     uses: EasyLife365/.github/.github/workflows/mail_templates_sync.yml@main
+#     with:
+#       environment: Insiders
+#       ring: insiders
+#     secrets:
+#       SECOPS_TOKEN: ${{ secrets.SECOPS_TOKEN }}
+#
+#   deploy-backend:
+#     needs: [gate, templates]
+#     if: ${{ ... && (needs.templates.result == 'success' || inputs.emergency-reason != '') }}
+#
+# The deploy identity of the ring signs in. It needs the template role of its product on the Notification registration of the ring,
+# which the provisioning of the product assigns.
+#
+# The templates that were stored before are kept as an artifact of the run for 90 days. To put them back, download the artifact and
+# run the product's sync script with -Ring <ring> -Restore -BackupPath <folder>.
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: The GitHub environment of the ring. Its AADAPPID, TENANTID and SUBSCRIPTIONID sign in to Azure
+        required: true
+        type: string
+      ring:
+        description: 'The ring as the sync script names it: dev, insiders or prod'
+        required: true
+        type: string
+      script:
+        description: The sync script of the product, from the root of its repository
+        required: false
+        type: string
+        default: _devops/automation/notifications/synchronizeTemplates.ps1
+    secrets:
+      SECOPS_TOKEN:
+        description: Private key of the EasyLife GitHub App, used to read the shared sync scripts from EasyLife365-Notification
+        required: true
+
+permissions: {}
+
+jobs:
+  sync:
+    name: Sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    # Two runs at once would mix their templates. Insiders and Production already deploy one at a time; Development does not.
+    concurrency:
+      group: mail-templates-${{ github.repository }}-${{ inputs.ring }}
+      cancel-in-progress: false
+    environment:
+      name: ${{ inputs.environment }}
+      # No code is deployed here: without this GitHub would record a deployment, and the release tools read the newest one as what
+      # the ring runs.
+      deployment: false
+    steps:
+      - name: Checkout the templates
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The product pins the shared scripts to a commit and a hash. The token can only read that one repository.
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: 3361317
+          private-key: ${{ secrets.SECOPS_TOKEN }}
+          owner: ${{ github.repository_owner }}
+          repositories: EasyLife365-Notification
+          permission-contents: read
+
+      - name: Login via Azure CLI
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AADAPPID }}
+          tenant-id: ${{ vars.TENANTID }}
+          subscription-id: ${{ vars.SUBSCRIPTIONID }}
+
+      - name: Sync the templates
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          RING: ${{ inputs.ring }}
+          SCRIPT: ${{ inputs.script }}
+          BACKUP: ${{ runner.temp }}/mail-templates
+        run: |
+          try {
+            & "./$env:SCRIPT" -Ring $env:RING -SkipLogin -BackupPath $env:BACKUP
+          }
+          catch {
+            Write-Host "::error title=Mail templates::The mail templates were not synced to $($env:RING): $("$_" -replace '\r?\n', ' ')"
+            Write-Host 'Fix the cause and use "Re-run all jobs". When some templates were already uploaded, the ring holds old and new ones until then. The artifact of the first failed attempt has all the old ones.'
+            exit 1
+          }
+
+      - name: Keep the templates that were stored before
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: mail-templates-before-${{ inputs.ring }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mail-templates
+          if-no-files-found: ignore
+          retention-days: 90
