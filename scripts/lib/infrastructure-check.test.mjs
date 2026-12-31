@@ -6,12 +6,14 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { changedFiles, folderOf, howToProvision, infrastructureFiles, infrastructureProblem, newestRecord, ringLetter, unrecordedRun } from './infrastructure-check.mjs';
+import { changedFiles, folderOf, howToProvision, infrastructureFiles, infrastructureProblem, isOlderRelease, recordsOf, ringLetter, unrecordedRun } from './infrastructure-check.mjs';
 
 const OLD = 'a'.repeat(40);
 const NEW = 'b'.repeat(40);
+const MID = 'c'.repeat(40);
 const folder = '_devops/automation/infrastructure';
 const script = `${folder}/provision-environment-prod-locally.ps1`;
+const newestRecord = (deployments) => recordsOf(deployments)[0];
 const record = (state, tag, commit, minute, result = 'Succeeded') => ({ name: `${state}-${tag}-${commit.slice(0, 12)}`, timestamp: `2026-12-30T10:${minute}:00.123456+00:00`, state: result });
 const blob = (path, sha) => ({ type: 'blob', path, sha });
 
@@ -82,10 +84,15 @@ test('the error names both tags and the command', () => {
 });
 
 // The whole script against a small GitHub.
-async function check({ records, ref = 'refs/tags/v1.22.5', trees, oldSha = OLD, env = {} }) {
+async function check({ records, ref = 'refs/tags/v1.22.5', trees, oldSha = OLD, comparison, env = {} }) {
   const answers = {
     [`/repos/o/r/commits/${OLD.slice(0, 12)}`]: { sha: oldSha, commit: { tree: { sha: 'told' } } },
     [`/repos/o/r/commits/${NEW}`]: { sha: NEW, commit: { tree: { sha: 'tnew' } } },
+    [`/repos/o/r/compare/${OLD}...${NEW}?per_page=1`]: comparison && { status: comparison },
+    [`/repos/o/r/compare/${NEW}...${NEW}?per_page=1`]: { status: 'identical' },
+    [`/repos/o/r/commits/${NEW.slice(0, 12)}`]: { sha: NEW, commit: { tree: { sha: 'tnew' } } },
+    [`/repos/o/r/commits/${MID.slice(0, 12)}`]: { sha: MID, commit: { tree: { sha: 'tmid' } } },
+    '/repos/o/r/git/trees/tmid?recursive=1': { tree: trees?.[2] ?? [] },
     '/repos/o/r/git/trees/told?recursive=1': { tree: trees?.[0] ?? [blob(`${folder}/main.bicep`, '1')] },
     '/repos/o/r/git/trees/tnew?recursive=1': { tree: trees?.[1] ?? [blob(`${folder}/main.bicep`, '1')], truncated: trees?.truncated },
   };
@@ -130,6 +137,112 @@ test('an older tag with other infrastructure stops', async () => {
   stops(await check({ records: provisioned, trees: [[blob(`${folder}/main.bicep`, '1')], [blob(`${folder}/main.bicep`, '2')]] }), /v1\.21\.8.*v1\.22\.5.*main\.bicep.*git switch --detach v1\.22\.5/);
 });
 
+const newer = [record('provisioned', 'v1.23.0', OLD, '01')];
+const different = [[blob(`${folder}/main.bicep`, '1')], [blob(`${folder}/main.bicep`, '2')]];
+const passesWithWarning = (result, pattern) => {
+  assert.equal(result.code, 0, result.output);
+  assert.match(result.output, /^::warning title=Going back/m);
+  assert.match(result.output, pattern);
+};
+
+test('versions are compared as numbers', () => {
+  assert.deepEqual([['v6.9.0', 'v6.10.0'], ['v6.1.9', 'v6.2.0'], ['v5.9.9', 'v6.0.0']].map(([a, b]) => [isOlderRelease(a, b), isOlderRelease(b, a)]), [[true, false], [true, false], [true, false]]);
+  for (const [a, b] of [['v1.0.0', 'v1.0.0'], ['main', 'v1.0.0'], ['v1.0.0-rc1', 'v1.0.1'], ['v1.0.0', undefined]]) assert.equal(isOlderRelease(a, b), false, `${a} ${b}`);
+});
+
+const reason = { EMERGENCY_REASON: 'Sign-in fails' };
+
+test('going back needs no provisioning, with an emergency reason', async () => {
+  const older = { records: newer, trees: different, comparison: 'behind' };
+  passesWithWarning(await check({ ...older, env: reason }), /v1\.23\.0.*main\.bicep.*Sign-in fails/);
+  passesWithWarning(await check({ ...older, env: { ...reason, RING: 'Insiders' } }), /Insiders was provisioned/);
+  stops(await check(older), /two ways.*emergency reason.*Provision Production from v1\.22\.5/);
+});
+
+test('Development goes back without a reason', async () => {
+  passesWithWarning(await check({ records: newer, trees: different, comparison: 'behind', env: { RING: 'Development' } }), /v1\.22\.5 is older/);
+});
+
+test('a hotfix made after the newer release passes only when the ring was provisioned from it before', async () => {
+  const hotfix = { trees: different, comparison: 'diverged', env: reason };
+  stops(await check({ ...hotfix, records: newer }), /different infrastructure/);
+  passesWithWarning(await check({ ...hotfix, records: [record('provisioned', 'v1.22.5', NEW, '00'), ...newer] }), /v1\.22\.5 is older/);
+});
+
+test('going back to a hotfix that changed no infrastructure and has no record of its own', async () => {
+  const records = [record('provisioned', 'v1.22.4', MID, '00'), ...newer];
+  const same = [blob(`${folder}/main.bicep`, '2')];
+  passesWithWarning(await check({ records, trees: [...different, same], comparison: 'diverged', env: reason }), /v1\.22\.5 is older/);
+  stops(await check({ records, trees: [...different, [blob(`${folder}/main.bicep`, '3')]], comparison: 'diverged', env: reason }), /different infrastructure/);
+});
+
+test('an old record that cannot be read does not block the way back', async () => {
+  const records = [record('provisioned', 'v1.20.0', 'e'.repeat(40), '00'), ...newer];
+  passesWithWarning(await check({ records, trees: different, comparison: 'behind', env: reason }), /v1\.22\.5 is older/);
+  const later = [record('provisioned', 'v1.22.4', MID, '00'), record('provisioned', 'v1.23.0', OLD, '02'), record('provisioned', 'v1.22.9', 'e'.repeat(40), '01')];
+  passesWithWarning(await check({ records: later, trees: [...different, different[1]], comparison: 'diverged', env: reason }), /v1\.22\.5 is older/);
+  stops(await check({ records, trees: different, comparison: 'diverged', env: reason }), /different infrastructure/);
+});
+
+test('a newer provisioning that failed does not block the way back to what was there', async () => {
+  const failed = record('provisioning', 'v1.23.0', OLD, '05');
+  const result = await check({ records: [record('provisioned', 'v1.22.5', NEW, '01'), failed], comparison: 'diverged', env: reason });
+  passesWithWarning(result, /v1\.23\.0 has not finished, so its infrastructure may be only partly/);
+  assert.doesNotMatch(result.output, /wait for it/);
+});
+
+test('after a failed provisioning the last finished one is read from its commit, never from a name', async () => {
+  const records = [record('provisioned', 'v1.22.9', OLD, '01'), record('provisioning', 'v1.23.0', NEW, '05')];
+  passesWithWarning(await check({ records, trees: different, comparison: 'behind', env: reason }), /has not finished/);
+  stops(await check({ records, trees: different, comparison: 'diverged', env: reason }), /has not finished/);
+  stops(await check({ records, comparison: 'behind', oldSha: 'd'.repeat(40), env: reason }), /is not a commit/);
+});
+
+test('a run without a record before the failed provisioning stops, its own steps do not', async () => {
+  const step = (minute) => ({ name: 'app-alerts-abc', timestamp: `2026-12-30T10:${minute}:00Z`, state: 'Succeeded' });
+  const records = [record('provisioned', 'v1.22.5', NEW, '01'), record('provisioning', 'v1.23.0', OLD, '05')];
+  const env = { ...reason, PROVISION_STEP: 'app' };
+  passesWithWarning(await check({ records: [...records, step('06')], env }), /has not finished/);
+  stops(await check({ records: [...records, step('03')], env }), /has not finished.*app-alerts-abc ran before this attempt.*Provision Production from v1\.22\.5/);
+});
+
+test('without a reason the error after a failed provisioning names the two ways only', async () => {
+  const result = await check({ records: [record('provisioned', 'v1.22.5', NEW, '01'), record('provisioning', 'v1.23.0', OLD, '05')] });
+  stops(result, /only partly in place\. Make sure that no provisioning is running\. You have two ways/);
+  assert.doesNotMatch(result.output, /wait for it/);
+});
+
+test('a version between the last finished and a failed provisioning stops', async () => {
+  const failed = record('provisioning', 'v1.23.0', NEW, '05');
+  for (const env of [reason, { RING: 'Development' }]) {
+    stops(await check({ records: [record('provisioned', 'v1.21.8', OLD, '01'), failed], comparison: 'ahead', env }), /has not finished/);
+    stops(await check({ records: [failed], comparison: 'behind', env }), /has not finished/);
+  }
+});
+
+test('an emergency reason never lets a newer version onto older infrastructure', async () => {
+  for (const env of [reason, { RING: 'Development' }]) {
+    stops(await check({ records: provisioned, trees: different, comparison: 'ahead', env }), /v1\.21\.8/);
+    // Also not when the ring once had the newer version and was provisioned back.
+    stops(await check({ records: [record('provisioned', 'v1.22.5', NEW, '00'), ...provisioned], trees: different, comparison: 'ahead', env }), /v1\.21\.8/);
+  }
+});
+
+test('an emergency reason does not replace a missing record, a run without a record or a release tag', async () => {
+  const env = { ...reason, PROVISION_STEP: 'app' };
+  const older = { records: newer, trees: different, comparison: 'behind', env };
+  stops(await check({ ...older, records: [] }), /provisioned from a tag once/);
+  stops(await check({ ...older, records: [...newer, { name: 'app-alerts-abc', timestamp: '2026-12-30T10:07:00Z', state: 'Succeeded' }] }), /provisioned again/);
+  stops(await check({ ...older, ref: 'refs/heads/v1.22.5' }), /not a release tag/);
+  stops(await check({ ...older, comparison: undefined }), /Could not read compare/);
+});
+
+test('the workflows pass the reason on to the check', () => {
+  const read = (name) => readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8').replace(/\r/g, '');
+  assert.match(read('deployment_gate_v2.yml').split('uses: ./.github/workflows/infrastructure_check.yml')[1], /emergency-reason: \$\{\{ inputs\.emergency-reason \}\}/);
+  assert.match(read('infrastructure_check.yml').split('id: compare')[1], /EMERGENCY_REASON: \$\{\{ inputs\.emergency-reason \}\}/);
+});
+
 test('no record, an unfinished run and a branch stop', async () => {
   stops(await check({ records: [] }), /provisioned from a tag once/);
   stops(await check({ records: [...provisioned, record('provisioning', 'v1.22.5', NEW, '05')] }), /from v1\.22\.5 has not finished/);
@@ -148,7 +261,7 @@ test('the message names the arguments the script needs, and a tag with a suffix 
 test('whatever cannot be read stops', async () => {
   stops(await check({ records: provisioned, oldSha: 'd'.repeat(40) }), /is not a commit/);
   stops(await check({ records: 'no json' }), /JSON/);
-  stops(await check({ records: [record('provisioned', 'v1.0.0', 'c'.repeat(40), '01')] }), /Could not read commits/);
+  stops(await check({ records: [record('provisioned', 'v1.0.0', 'e'.repeat(40), '01')] }), /Could not read commits/);
   stops(await check({ records: provisioned, trees: { 1: [blob(`${folder}/main.bicep`, '1')], truncated: true } }), /cut off/);
   stops(await check({ records: provisioned, trees: [[], []] }), /has no files/);
   stops(await check({ records: provisioned, env: { RING: 'Deployment Approval' } }), /environment must be/);
