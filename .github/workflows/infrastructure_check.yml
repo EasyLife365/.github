@@ -13,7 +13,8 @@ name: Infrastructure check
 #   record, or a
 #   newer run without record
 #
-# With an emergency reason on a release tag it never stops the deployment: the run shows a warning that says what is wrong instead.
+# With an emergency reason on a release tag (vX.Y.Z) none of this stops the deployment: the run shows a warning that says what is
+# wrong instead. Only a failed sign-in to Azure still stops it.
 #
 # The parameter files of other rings, tests and Markdown files do not count. It changes nothing: the deploy identity of the ring only lists the
 # deployments of the resource group (Microsoft.Resources/deployments/read).
@@ -56,7 +57,7 @@ on:
         type: string
         default: ''
       emergency-reason:
-        description: Lets an older version, whose infrastructure the ring had before, be deployed without provisioning. In any other case it turns the stop into a warning. Development does not need it
+        description: Lets an older version, whose infrastructure the ring had before, be deployed without provisioning (Development needs no reason for that). In any other case, on a release tag, it turns the stop into a warning
         required: false
         type: string
         default: ''

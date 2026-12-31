@@ -26,8 +26,8 @@ name: Deployment gate v2
 #
 # The infrastructure is checked after the approval, because it signs in as the deploy identity of the ring. After
 # provisioning, use "Re-run all jobs": "Re-run failed jobs" keeps the old approval, and then nothing is deployed.
-# With an emergency reason the infrastructure check never stops the deployment: it shows a warning that says what is wrong, and
-# the ring is provisioned afterwards. The approval stays.
+# With an emergency reason on a release tag (vX.Y.Z), whatever the infrastructure check finds is a warning and the deployment goes
+# on: provision the ring afterwards. The approval stays, and a failed sign-in to Azure still stops the run.
 
 on:
   workflow_call:

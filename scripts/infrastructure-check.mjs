@@ -15,11 +15,12 @@
  * read, becomes a warning. Without it, everything that cannot be read stops the deployment.
  */
 
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { escapeCommand, plainText } from './lib/deployment-gate.mjs';
 import { changedFiles, folderOf, howToProvision, infrastructureFiles, infrastructureProblem, isOlderRelease, provenBy, recordsOf, ringLetter, unknownRun, unrecordedRun, wayBack } from './lib/infrastructure-check.mjs';
 
 const { GH_TOKEN, REPOSITORY, SHA, REF_NAME: refName, RING: ring, PROVISION_SCRIPT: script, RECORDS_FILE } = process.env;
+const args = process.env.PROVISION_ARGUMENTS ?? '';
 const API = process.env.GITHUB_API_URL || 'https://api.github.com';
 
 const summary = (line) => {
@@ -30,7 +31,7 @@ const isRelease = /^refs\/tags\/v\d+\.\d+\.\d+$/.test(process.env.GITHUB_REF ?? 
 const reason = plainText(process.env.EMERGENCY_REASON);
 const stop = (problem, whatToDo = '') => {
   if (reason && isRelease) {
-    const text = `${problem} The emergency reason sets this check aside, so ${refName} is deployed without provisioning. Check the product after the deployment: something that ${refName} needs can be missing on ${ring}. Provision ${ring} from ${refName} as soon as possible.`;
+    const text = `${problem} The emergency reason sets this check aside, so ${refName} is deployed without provisioning. Check the product after the deployment: something that ${refName} needs can be missing on ${ring}. Provision ${ring} from ${refName} as soon as possible${folderOf(script) && `, with ./${script}${args && ` ${args}`}`}.`;
     console.log(`::warning title=Emergency deployment without the infrastructure check::${escapeCommand(`${text} Emergency reason: ${reason}`)}`);
     summary(`**Emergency deployment without the infrastructure check.** ${text} Emergency reason: \`${reason}\``);
     process.exit(0);
@@ -76,6 +77,8 @@ async function filesAt(commit, folder, letter) {
 }
 
 function readRecords() {
+  // The workflow leaves no file when Azure refused the read.
+  if (!existsSync(RECORDS_FILE)) stop(`The provisioning records of ${ring} could not be read from Azure: see the az error in the step before.`, `If ${ring} was never provisioned from a release tag, do that first with ./${script}, because it also gives the deploy identity the right to read them. Then use "Re-run all jobs".`);
   try {
     return JSON.parse(readFileSync(RECORDS_FILE, 'utf8'));
   } catch (error) {
@@ -115,10 +118,10 @@ try {
     summary(`**Going back to an older version.** ${message}${reason ? ` Emergency reason: \`${reason}\`` : ''}`);
     process.exit(0);
   }
-  const provision = howToProvision({ refName, isRelease, script, args: process.env.PROVISION_ARGUMENTS, ring });
+  const provision = howToProvision({ refName, isRelease, script, args, ring });
   if (problem && back) stop(`${state} You have two ways. If the deployment form has an emergency reason, start the deployment of ${refName} again and fill it in: nothing is provisioned then, and it also skips the wait for a green CI. Otherwise: ${provision}`);
   const unknown = record?.finished === false && isOlderRelease(refName, record.tag) ? unknownRun({ records, deployments, step: process.env.PROVISION_STEP }) : '';
-  if (unknown) stop(`${state} ${unknown} ran before this attempt and has no record of its own, so nobody knows what is on ${ring}.`, `Going back without provisioning is not possible. ${provision}`);
+  if (unknown) stop(`${state} ${unknown} ran before this attempt and has no record of its own, so nobody knows what is on ${ring}.`, `Without an emergency reason, going back needs a provisioning first. ${provision}`);
   if (problem) stop(state, provision);
   const line = `${ring} was provisioned from ${record.tag}, and its infrastructure is the same in ${refName}. It does not need to be provisioned again.${process.env.PROVISION_STEP ? '' : ' A later provisioning without a record would not be noticed here (provision-step is empty).'}`;
   console.log(line);
