@@ -5,7 +5,7 @@
  * It looks for the CI run of the deployed tag. When the ring requires it, a run that is missing or not green
  * stops the deployment (a run that is still going is waited for). When that run still has the backend
  * package, its id goes to the output run-id and the deployment takes the package from there. The output attempt is
- * the run attempt it passed in.
+ * the run attempt it passed in, and emergency is true when it accepted an emergency reason.
  *
  * With EMERGENCY_REASON (EasyLife365/Operations#778) a ring that requires a green CI run neither waits for it nor stops
  * without it. It must run from a release tag then: without the CI run of the tag nothing else here refuses a branch. The
@@ -127,4 +127,4 @@ if (emergency) {
   report(`**Emergency deployment.** ${who} Reason: \`${emergency}\``);
   if (!green) report(state);
 }
-if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `run-id=${runId}\nattempt=${process.env.GITHUB_RUN_ATTEMPT}\n`);
+if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `run-id=${runId}\nattempt=${process.env.GITHUB_RUN_ATTEMPT}\nemergency=${Boolean(emergency)}\n`);

@@ -85,6 +85,9 @@ on:
       approved-attempt:
         description: See deployment_gate.yml
         value: ${{ jobs.gate.outputs.approved-attempt }}
+      emergency:
+        description: See deployment_gate.yml
+        value: ${{ jobs.gate.outputs.emergency }}
 
 permissions: {}
 

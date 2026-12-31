@@ -95,6 +95,9 @@ on:
         # From the approval itself when the caller asks for one: a rejected approval that is asked again passes in a later
         # attempt, and while nobody approved it is empty, which no attempt equals.
         value: ${{ inputs.approval-environment == '' && jobs.check.outputs.attempt || jobs.approve.outputs.attempt }}
+      emergency:
+        description: true when this is an emergency deployment. Compare this, never the typed reason, which can be only a space
+        value: ${{ jobs.check.outputs.emergency }}
 
 permissions: {}
 
@@ -109,6 +112,7 @@ jobs:
     outputs:
       run-id: ${{ steps.gate.outputs.run-id }}
       attempt: ${{ steps.gate.outputs.attempt }}
+      emergency: ${{ steps.gate.outputs.emergency }}
     steps:
       - name: Checkout the gate script
         uses: actions/checkout@v7
