@@ -178,7 +178,7 @@ test('the gate waits for a CI run that is still going, then names it and the att
   const result = await gate({ runs: [[running], [running], [run()]], environment: good });
   assert.equal(result.code, 0, result.text);
   assert.equal(result.reads, 3);
-  assert.equal(result.output, 'run-id=1\nattempt=3\n');
+  assert.equal(result.output, 'run-id=1\nattempt=3\nemergency=false\n');
 });
 
 test('the gate stops, and writes no output, when a ring is not ready', async () => {
@@ -210,7 +210,7 @@ test('an emergency reason goes on without a green CI, at once, and builds the pa
     const result = await gate({ runs, environment: good, env: { EMERGENCY_REASON: 'sign-in is down' } });
     assert.equal(result.code, 0, result.text);
     assert.equal(result.reads, 1);
-    assert.equal(result.output, 'run-id=\nattempt=3\n');
+    assert.equal(result.output, 'run-id=\nattempt=3\nemergency=true\n');
     assert.match(result.text, /::warning title=Emergency deployment::Started by octocat; a green CI is not required\. Reason: sign-in is down/);
     assert.match(result.summary, /Emergency deployment.*octocat.*`sign-in is down`/);
     assert.match(result.summary, state);
@@ -219,7 +219,7 @@ test('an emergency reason goes on without a green CI, at once, and builds the pa
 
 test('an emergency deployment still takes the package of a green CI run', async () => {
   const result = await gate({ environment: good, env: { EMERGENCY_REASON: 'sign-in is down' } });
-  assert.equal(result.output, 'run-id=1\nattempt=3\n', result.text);
+  assert.equal(result.output, 'run-id=1\nattempt=3\nemergency=true\n', result.text);
   assert.match(result.summary, /Emergency deployment/);
   assert.equal(result.summary.split('is green').length, 2);
 });
@@ -277,6 +277,6 @@ test('Development builds the package itself instead of stopping', async () => {
     const result = await gate({ runs, env: { REQUIRE_GREEN_CI: 'false' } });
     assert.equal(result.code, 0, result.text);
     assert.equal(result.reads, 1);
-    assert.equal(result.output, 'run-id=\nattempt=3\n');
+    assert.equal(result.output, 'run-id=\nattempt=3\nemergency=false\n');
   }
 });
