@@ -85,7 +85,7 @@ export function explain(result, { version, repository, url }) {
   if (failed.status === 401) {
     return {
       reason: 'The feed answered 401: it did not accept the token of the job.',
-      next: `This is not a setting of the package. Check that the workflow of ${repository} grants packages: write, then ${then} ${now}`,
+      next: `This is not a setting of the package. Check that the workflow of ${repository} grants packages: write. If you have to change the workflow, publish a new release with the next version, because a re-run uses the old one. If not, ${then} ${now}`,
     };
   }
   if (failed.status === 403) {

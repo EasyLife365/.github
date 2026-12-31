@@ -108,7 +108,7 @@ the reason and what to do next. The run's summary page also lists what was publi
 - **`403`:** the package does not give the repository the **Write** role. Give it only when this repository is the
   one that publishes the package.
 - **After a partial push**, do not use that version in a product: publish a new release with the next version.
-  When nothing was published, or for a pre-release, *Re-run failed jobs* is enough.
+  Except after a `409`, when nothing was published, or for a pre-release, *Re-run failed jobs* is enough.
 
 When the output does not show the package, the summary says so and names none.
 
