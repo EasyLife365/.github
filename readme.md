@@ -125,7 +125,7 @@ When *Check that every package accepts the push* fails:
    choose *Package settings > Manage Actions access* and give the repository the **Write** role. This needs the
    Admin role on the package; if you do not see *Package settings*, ask an organization owner. If it is not, the
    name belongs to another library: rename the package and publish a new release.
-2. Re-run the failed job. The run published no package, and *Package visibility* below did not run.
+2. Re-run the failed job. That attempt did not start the push, and *Package visibility* below did not run.
 
 A package with no version is not tested: the push creates it. A package the job cannot read looks the same, so
 the check names both in a warning, and such a package can still stop the push halfway. The npm publishes do not have this check yet.

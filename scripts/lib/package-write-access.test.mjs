@@ -110,7 +110,7 @@ test('the messages name every refused package, the role and the repository, and 
   assert.match(lines[0], /EL\.A refuses.*https:\/\/a and check that EasyLife365\/EasyLife365-Core is the repository that publishes this package\. If it is, .*give it the Write role.*If it is not, .*rename the package/);
   assert.match(lines[1], /EL\.B refuses/);
   assert.match(lines[2], /unknown whether EL\.C.*503.*https:\/\/c\. If EasyLife365\/EasyLife365-Core is the repository that publishes this package, .*check that it has the Write role.*organization owner/);
-  assert.match(lines[3], /This run published no package/);
+  assert.match(lines[3], /This attempt did not start the push of this release/);
 });
 
 test('the summary lists every package', () => {
