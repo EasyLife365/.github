@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { changedFiles, folderOf, howToProvision, infrastructureFiles, infrastructureProblem, newestRecord, ringLetter, unrecordedRun } from './infrastructure-check.mjs';
+import { changedFiles, folderOf, howToProvision, infrastructureFiles, infrastructureProblem, isOlderRelease, newestRecord, ringLetter, unrecordedRun } from './infrastructure-check.mjs';
 
 const OLD = 'a'.repeat(40);
 const NEW = 'b'.repeat(40);
@@ -128,6 +128,44 @@ test('identical infrastructure of an older tag passes and names the tag', async 
 
 test('an older tag with other infrastructure stops', async () => {
   stops(await check({ records: provisioned, trees: [[blob(`${folder}/main.bicep`, '1')], [blob(`${folder}/main.bicep`, '2')]] }), /v1\.21\.8.*v1\.22\.5.*main\.bicep.*git switch --detach v1\.22\.5/);
+});
+
+const newer = [record('provisioned', 'v1.23.0', OLD, '01')];
+const different = [[blob(`${folder}/main.bicep`, '1')], [blob(`${folder}/main.bicep`, '2')]];
+const passesWithWarning = (result, pattern) => {
+  assert.equal(result.code, 0, result.output);
+  assert.match(result.output, /^::warning title=Going back/m);
+  assert.match(result.output, pattern);
+};
+
+test('versions are compared as numbers', () => {
+  assert.deepEqual([['v6.9.0', 'v6.10.0'], ['v6.1.9', 'v6.2.0'], ['v5.9.9', 'v6.0.0']].map(([a, b]) => [isOlderRelease(a, b), isOlderRelease(b, a)]), [[true, false], [true, false], [true, false]]);
+  for (const [a, b] of [['v1.0.0', 'v1.0.0'], ['main', 'v1.0.0'], ['v1.0.0-rc1', 'v1.0.1'], ['v1.0.0', undefined]]) assert.equal(isOlderRelease(a, b), false, `${a} ${b}`);
+});
+
+test('going back needs no provisioning, with an emergency reason', async () => {
+  passesWithWarning(await check({ records: newer, trees: different, env: { EMERGENCY_REASON: 'Sign-in fails' } }), /v1\.23\.0.*main\.bicep.*Sign-in fails/);
+  stops(await check({ records: newer, trees: different }), /go back at once.*emergency reason/);
+});
+
+test('Development goes back without a reason', async () => {
+  passesWithWarning(await check({ records: newer, trees: different, env: { RING: 'Development' } }), /v1\.22\.5 is older/);
+});
+
+test('a newer provisioning that failed does not block the way back', async () => {
+  passesWithWarning(await check({ records: [record('provisioning', 'v1.23.0', OLD, '05')], env: { EMERGENCY_REASON: 'x' } }), /has not finished/);
+});
+
+test('an emergency reason never lets a newer version onto older infrastructure', async () => {
+  stops(await check({ records: provisioned, trees: different, env: { EMERGENCY_REASON: 'x' } }), /v1\.21\.8/);
+  stops(await check({ records: provisioned, trees: different, env: { RING: 'Development' } }), /v1\.21\.8/);
+});
+
+test('an emergency reason does not replace a missing record, a run without a record or a release tag', async () => {
+  const env = { EMERGENCY_REASON: 'x', PROVISION_STEP: 'app' };
+  stops(await check({ records: [], env }), /provisioned from a tag once/);
+  stops(await check({ records: [...newer, { name: 'app-alerts-abc', timestamp: '2026-12-30T10:07:00Z', state: 'Succeeded' }], env }), /provisioned again/);
+  stops(await check({ records: newer, trees: different, ref: 'refs/heads/main', env }), /not a release tag/);
 });
 
 test('no record, an unfinished run and a branch stop', async () => {

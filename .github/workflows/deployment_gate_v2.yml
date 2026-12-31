@@ -26,7 +26,8 @@ name: Deployment gate v2
 #
 # The infrastructure is checked after the approval, because it signs in as the deploy identity of the ring. After
 # provisioning, use "Re-run all jobs": "Re-run failed jobs" keeps the old approval, and then nothing is deployed.
-# An emergency reason does not set the infrastructure check aside.
+# An emergency reason sets the infrastructure check aside only for going back: a version older than the one the ring was
+# provisioned from. A newer version still needs its infrastructure first.
 
 on:
   workflow_call:
@@ -117,3 +118,4 @@ jobs:
       provision-script: ${{ inputs.provision-script }}
       provision-step: ${{ inputs.provision-step }}
       provision-arguments: ${{ inputs.provision-arguments }}
+      emergency-reason: ${{ inputs.emergency-reason }}

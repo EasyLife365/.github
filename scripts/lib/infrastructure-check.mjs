@@ -71,6 +71,26 @@ export function howToProvision({ refName, isRelease, script, args = '', ring }) 
   return `Provision ${ring} from ${refName}: git fetch --tags && git switch --detach ${refName}, then ./${script}${args && ` ${args}`}. Then use "Re-run all jobs".`;
 }
 
+/** True when refName is a release that is older than the release of the record. Compared as numbers: v6.10.0 is newer than v6.9.0. */
+export function isOlderRelease(refName, recordTag) {
+  const parts = (tag) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag ?? '')?.slice(1).map(Number);
+  const [version, recorded] = [parts(refName), parts(recordTag)];
+  if (!version || !recorded) return false;
+  const index = version.findIndex((part, i) => part !== recorded[i]);
+  return index >= 0 && version[index] < recorded[index];
+}
+
+/**
+ * Whether going back may set the problem aside: an older release on a ring that was provisioned from a newer one. The new
+ * infrastructure stays, so the way back needs no provisioning. Insiders and Production need the emergency reason for it. A
+ * newer release on older infrastructure always stops (the incident of EasyLife365/Operations#647), and so does infrastructure
+ * nobody can name: no record, or a later run without one.
+ */
+export function goingBack({ record, unrecorded, refName, letter, reason }) {
+  const older = Boolean(record) && !unrecorded && isOlderRelease(refName, record.tag);
+  return { older, allowed: older && (letter === 'd' || Boolean(reason)) };
+}
+
 /** Why the code must not be deployed, or an empty string. */
 export function infrastructureProblem({ record, unrecorded, changed, refName, ring }) {
   if (!record) return `${ring} has no record of the release tag it was provisioned from. It must be provisioned from a tag once.`;

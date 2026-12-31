@@ -6,6 +6,8 @@ name: Infrastructure check
 # with the one of this version:
 #
 #   the same                the deployment goes on, also when the ring was provisioned from an older tag
+#   different, and this     the deployment goes on with a warning, so going back needs no provisioning. Insiders and Production
+#   version is older        need an emergency reason for it, Development does not
 #   different, no record,   it stops before any code is deployed, and says what to run
 #   an unfinished run, or a
 #   newer run without record
@@ -46,6 +48,11 @@ on:
         type: string
       provision-arguments:
         description: Arguments the script cannot do without, for the message that says what to run
+        required: false
+        type: string
+        default: ''
+      emergency-reason:
+        description: Lets a version that is older than the one the ring was provisioned from be deployed without provisioning. It never lets a newer version pass
         required: false
         type: string
         default: ''
@@ -115,5 +122,6 @@ jobs:
           PROVISION_SCRIPT: ${{ inputs.provision-script }}
           PROVISION_ARGUMENTS: ${{ inputs.provision-arguments }}
           PROVISION_STEP: ${{ inputs.provision-step }}
+          EMERGENCY_REASON: ${{ inputs.emergency-reason }}
           RECORDS_FILE: ${{ runner.temp }}/records.json
         run: node scripts/infrastructure-check.mjs && echo "attempt=${GITHUB_RUN_ATTEMPT}" >> "${GITHUB_OUTPUT}"

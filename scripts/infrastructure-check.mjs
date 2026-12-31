@@ -7,12 +7,15 @@
  * PROVISION_SCRIPT (the script a person runs for the ring; its folder is what is compared), PROVISION_ARGUMENTS (what it needs, for
  * the message), PROVISION_STEP (how the names of the steps of the product's template start), RECORDS_FILE (the deployments of the resource group as [{name, timestamp, state}]) and RETRY_SECONDS.
  *
+ * EMERGENCY_REASON lets an older release go back onto a ring that was provisioned from a newer one, without provisioning
+ * it again (goingBack in the library). Development needs no reason for that. The run shows a warning with what differs.
+ *
  * Everything that cannot be read stops the deployment.
  */
 
 import { appendFileSync, readFileSync } from 'node:fs';
-import { escapeCommand } from './lib/deployment-gate.mjs';
-import { changedFiles, folderOf, howToProvision, infrastructureFiles, infrastructureProblem, newestRecord, ringLetter, unrecordedRun } from './lib/infrastructure-check.mjs';
+import { escapeCommand, plainText } from './lib/deployment-gate.mjs';
+import { changedFiles, folderOf, goingBack, howToProvision, infrastructureFiles, infrastructureProblem, newestRecord, ringLetter, unrecordedRun } from './lib/infrastructure-check.mjs';
 
 const { GH_TOKEN, REPOSITORY, SHA, REF_NAME: refName, RING: ring, PROVISION_SCRIPT: script, RECORDS_FILE } = process.env;
 const API = process.env.GITHUB_API_URL || 'https://api.github.com';
@@ -68,7 +71,16 @@ try {
   const problem = infrastructureProblem({ record, unrecorded, changed, refName, ring });
   // Stricter than the release tags of the gate: the provisioning script takes vX.Y.Z only.
   const isRelease = /^refs\/tags\/v\d+\.\d+\.\d+$/.test(process.env.GITHUB_REF ?? '');
-  if (problem) stop(`${problem} ${howToProvision({ refName, isRelease, script, args: process.env.PROVISION_ARGUMENTS, ring })}`);
+  const reason = plainText(process.env.EMERGENCY_REASON);
+  const back = goingBack({ record, unrecorded, refName, letter, reason });
+  if (problem && isRelease && back.allowed) {
+    const message = `${problem} ${refName} is older, so it is deployed onto the newer infrastructure without provisioning.${reason ? ` Emergency reason: ${reason}.` : ''} Check the product after the deployment: a setting that only ${refName} needs can be missing. If so, provision ${ring} from ${refName}.`;
+    console.log(`::warning title=Going back to an older version::${escapeCommand(message)}`);
+    summary(`**Going back to an older version.** ${message}`);
+    process.exit(0);
+  }
+  const quick = isRelease && back.older ? ` To go back at once without provisioning, start the deployment of ${refName} again with an emergency reason.` : '';
+  if (problem) stop(`${problem}${quick} ${howToProvision({ refName, isRelease, script, args: process.env.PROVISION_ARGUMENTS, ring })}`);
   const line = `${ring} was provisioned from ${record.tag}, and its infrastructure is the same in ${refName}. It does not need to be provisioned again.${process.env.PROVISION_STEP ? '' : ' A later provisioning without a record would not be noticed here (provision-step is empty).'}`;
   console.log(line);
   summary(line);
