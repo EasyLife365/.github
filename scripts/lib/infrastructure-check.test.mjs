@@ -244,7 +244,7 @@ test('an emergency reason sets every problem aside, but only on a release tag', 
   setAside(await check({ ...older, records: [...newer, { name: 'app-alerts-abc', timestamp: '2026-12-30T10:07:00Z', state: 'Succeeded' }] }), /provisioned again/);
   setAside(await check({ ...older, comparison: undefined }), /Could not read compare/);
   setAside(await check({ ...older, records: 'no json' }), /records of Production could not be read/);
-  setAside(await check({ ...older, env: { ...env, RECORDS_FILE: 'missing.json' } }), /could not be read from Azure: see the az error.*with \.\/_devops.*prod-locally\.ps1/);
+  setAside(await check({ ...older, env: { ...env, RECORDS_FILE: 'missing.json', PROVISION_ARGUMENTS: '-Phase Environment' } }), /could not be read from Azure: see the az error.*with `\.\/_devops.*prod-locally\.ps1 -Phase Environment`\./);
   setAside(await check({ ...older, env: { ...env, PROVISION_SCRIPT: '../x.ps1' } }), /provision-script must be/);
   for (const ref of ['refs/heads/v1.22.5', 'refs/tags/v1.22.5-rc1']) stops(await check({ ...older, ref }), /not a release tag/);
 });
@@ -281,7 +281,7 @@ test('the message names the arguments the script needs, and a tag with a suffix 
 test('whatever cannot be read stops', async () => {
   stops(await check({ records: provisioned, oldSha: 'd'.repeat(40) }), /is not a commit/);
   stops(await check({ records: 'no json' }), /JSON/);
-  stops(await check({ records: [], env: { RECORDS_FILE: 'missing.json', EMERGENCY_REASON: ' ' } }), /could not be read from Azure: see the az error.*do that first with/);
+  stops(await check({ records: [], env: { RECORDS_FILE: 'missing.json', EMERGENCY_REASON: ' ', PROVISION_ARGUMENTS: '-Phase Environment' } }), /could not be read from Azure: see the az error.*do that first with `\.\/_devops.*locally\.ps1 -Phase Environment`/);
   stops(await check({ records: [record('provisioned', 'v1.0.0', 'e'.repeat(40), '01')] }), /Could not read commits/);
   stops(await check({ records: provisioned, trees: { 1: [blob(`${folder}/main.bicep`, '1')], truncated: true } }), /cut off/);
   stops(await check({ records: provisioned, trees: [[], []] }), /has no files/);

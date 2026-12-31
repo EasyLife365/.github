@@ -31,7 +31,7 @@ const isRelease = /^refs\/tags\/v\d+\.\d+\.\d+$/.test(process.env.GITHUB_REF ?? 
 const reason = plainText(process.env.EMERGENCY_REASON);
 const stop = (problem, whatToDo = '') => {
   if (reason && isRelease) {
-    const text = `${problem} The emergency reason sets this check aside, so ${refName} is deployed without provisioning. Check the product after the deployment: something that ${refName} needs can be missing on ${ring}. Provision ${ring} from ${refName} as soon as possible${folderOf(script) && `, with ./${script}${args && ` ${args}`}`}.`;
+    const text = `${problem} The emergency reason sets this check aside, so ${refName} is deployed without provisioning. Check the product after the deployment: something that ${refName} needs can be missing on ${ring}. Provision ${ring} from ${refName} as soon as possible${folderOf(script) && `, with \`./${script}${args && ` ${args}`}\``}.`;
     console.log(`::warning title=Emergency deployment without the infrastructure check::${escapeCommand(`${text} Emergency reason: ${reason}`)}`);
     summary(`**Emergency deployment without the infrastructure check.** ${text} Emergency reason: \`${reason}\``);
     process.exit(0);
@@ -78,7 +78,7 @@ async function filesAt(commit, folder, letter) {
 
 function readRecords() {
   // The workflow leaves no file when Azure refused the read.
-  if (!existsSync(RECORDS_FILE)) stop(`The provisioning records of ${ring} could not be read from Azure: see the az error in the step before.`, `If ${ring} was never provisioned from a release tag, do that first with ./${script}, because it also gives the deploy identity the right to read them. Then use "Re-run all jobs".`);
+  if (!existsSync(RECORDS_FILE)) stop(`The provisioning records of ${ring} could not be read from Azure: see the az error in the step before.`, `If ${ring} was never provisioned from a release tag, do that first with \`./${script}${args && ` ${args}`}\`, because it also gives the deploy identity the right to read them. Then use "Re-run all jobs".`);
   try {
     return JSON.parse(readFileSync(RECORDS_FILE, 'utf8'));
   } catch (error) {
