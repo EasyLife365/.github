@@ -49,7 +49,7 @@ jobs:
       # (EasyLife365/.github-private#325), anyone with Write on the library can create a hotfix/ branch with
       # unreviewed code and release it. It runs before restore, so no code of the commit has run yet. And without
       # --skip-duplicate, so a version pushed earlier from elsewhere fails the release instead of being kept
-      # silently (a re-run after a partial push fails too: the pushed packages are deleted by hand first).
+      # silently (a re-run after a partial push fails too: the next version is released instead).
       # A pre-release (X.Y.Z-...) is published for a review lane from any branch; pr_compliance.yml keeps it off main.
       - name: Check where the version comes from
         id: origin

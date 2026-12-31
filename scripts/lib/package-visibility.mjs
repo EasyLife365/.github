@@ -64,7 +64,7 @@ export function evaluate(results) {
 
 const WHO = 'This needs the Admin role on the package: if you do not see Package settings, ask an organization owner.';
 const RERUN = 'Then re-run only this failed job; do not publish again.';
-const REPAIR = 'The publish job did not succeed either, so a package may be missing because it was never pushed: delete the pushed packages of this version, then choose Re-run all jobs.';
+const REPAIR = 'The publish job did not succeed either, so a package may be missing because it was never pushed: follow the section Release stopped on the summary page of this run.';
 
 export function errorLines({ wrong, unread }, published = true) {
   const next = published ? RERUN : REPAIR;
@@ -82,14 +82,14 @@ export function summary(results) {
   const good = results.filter((r) => !r.error && r.visibility === REQUIRED_VISIBILITY);
   const lines = ['### Package visibility', ''];
   if (ok) {
-    lines.push(`All ${good.length} packages are ${REQUIRED_VISIBILITY}. No package setting has to be changed.`, '');
+    lines.push(`Every package is ${REQUIRED_VISIBILITY}. No visibility has to be changed.`, '');
   } else {
-    lines.push(`${wrong.length + unread.length} of ${results.length} packages need a look. The error of this job says what to do for each.`, '');
+    lines.push(`Visibility to change: ${wrong.length} of ${results.length} packages. Could not be read: ${unread.length}. The error of this job says what to do for each.`, '');
     lines.push('| Package | Visibility |', '|---|---|');
     lines.push(...[...wrong, ...unread].map((r) => `| [${r.name}](${r.url}) | ${r.error ? `not read: ${r.error}` : r.visibility} |`), '');
   }
   if (good.length > 0) {
-    lines.push(`<details><summary>${REQUIRED_VISIBILITY}, nothing to do (${good.length})</summary>`, '', ...good.map((r) => `- ${r.name}`), '', '</details>', '');
+    lines.push(`<details><summary>Internal, nothing to do (${good.length})</summary>`, '', ...good.map((r) => `- ${r.name}`), '', '</details>', '');
   }
   return lines.join('\n');
 }

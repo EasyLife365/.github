@@ -22,20 +22,48 @@ test('409: names the package, what was published and what was not tried', () => 
   assert.deepEqual(result.notPublished, ['EL.Core']);
   const text = summary(result, context);
   assert.match(text, /^### Release stopped at EL\.Storage\.Images\n/);
-  assert.match(text, /already has version 6\.0\.14/);
-  assert.match(text, /No setting of the package has to be changed\. Publish a new release with the next version\. Do not use version 6\.0\.14/);
+  assert.match(text, /version 6\.0\.14 of this package was already pushed/);
+  assert.match(text, /No setting of the package has to be changed\. Do not use version 6\.0\.14.*next version.*somebody else may have pushed it: tell an organization owner/);
+  assert.match(text, /Published \(1\)<\/summary>\n\n- EL\.Storage\.Queues\n/);
+  assert.match(text, /Not tried \(1\)<\/summary>\n\n- EL\.Core\n/);
   assert.match(text, /1 of 3 packages/);
   assert.match(errorLine(result, context), /^EL\.Storage\.Images 6\.0\.14 stopped the release\./);
 });
 
 test('403: asks for the Write role, with the link of the package', () => {
   const result = parsePush(forbidden('EL.Core'), names, '6.0.14');
-  assert.match(errorLine(result, context), /EL\.Core 6\.0\.14 stopped.*does not let EasyLife365\/EasyLife365-Core publish.*https:\/\/gh\/EL\.Core.*Write role.*Nothing of version 6\.0\.14 was published by this run/);
+  assert.match(errorLine(result, context), /EL\.Core 6\.0\.14 stopped.*does not let EasyLife365\/EasyLife365-Core publish.*https:\/\/gh\/EL\.Core.*If it is, .*Write role.*Then choose Re-run failed jobs\. If it is not.*This run published no package of version 6\.0\.14/);
 });
 
 test('another answer of the feed is reported as it is', () => {
   const result = parsePush(conflict('EL.Core').replace('409 (Conflict)', '503 (Service Unavailable)'), names, '6.0.14');
-  assert.match(errorLine(result, context), /EL\.Core.*answered 503.*only unavailable/);
+  assert.match(errorLine(result, context), /EL\.Core.*answered 503.*only unavailable, choose Re-run failed jobs\./);
+});
+
+test('401: the token is the cause, not the package', () => {
+  const line = errorLine(parsePush(forbidden('EL.Core').replace('403 (Forbidden)', '401 (Unauthorized)'), names, '6.0.14'), context);
+  assert.match(line, /did not accept the token.*not a setting of the package/);
+  assert.doesNotMatch(line, /Write role/);
+});
+
+test('after a partial push a release needs the next version, a pre-release only a re-run', () => {
+  const log = [pushed('EL.Storage.Queues'), forbidden('EL.Core')].join('\n');
+  assert.match(errorLine(parsePush(log, names, '6.0.14'), context), /Then publish a new release with the next version\..*published only in part/);
+  const pre = parsePush(log.replaceAll('6.0.14', '6.1.0-pr1'), names, '6.1.0-pr1');
+  assert.equal(pre.failed.name, 'EL.Core');
+  assert.match(errorLine(pre, { ...context, version: '6.1.0-pr1' }), /Then choose Re-run failed jobs: a pre-release skips/);
+});
+
+test('the last answer of the feed counts', () => {
+  const log = forbidden('EL.Core').replace('403 (Forbidden)', '503 (Service Unavailable)') + '\nerror: Response status code does not indicate success: 403 (Forbidden).';
+  assert.equal(parsePush(log, names, '6.0.14').failed.status, 403);
+});
+
+test('nothing is claimed about what was published when the output does not show it', () => {
+  const text = summary(parsePush('', names, '6.0.14'), context);
+  assert.match(text, /does not show whether a package of version 6\.0\.14 was published/);
+  assert.match(text, /\*\*Published:\*\* not known/);
+  assert.match(errorLine(parsePush(names.map(pushed).join('\n'), names, '6.0.14'), context), /every package of version 6\.0\.14 was pushed/);
 });
 
 test('no package is named when the output does not show one', () => {
@@ -65,5 +93,5 @@ test('pre-release: a version the push skipped is not the one that failed', () =>
 
 test('text of the feed cannot add markup to the summary', () => {
   const log = conflict('EL.Core').replace('has already been pushed', '<img src=x> [a](https://evil) | x');
-  assert.doesNotMatch(summary(parsePush(log, names, '6.0.14'), context), /<img|\[a\]/);
+  assert.doesNotMatch(summary(parsePush(log, names, '6.0.14'), context), /<img|\[a\]|https:\/\/evil/);
 });
