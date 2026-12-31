@@ -90,8 +90,10 @@ jobs:
           tenant-id: ${{ vars.TENANTID }}
           subscription-id: ${{ vars.SUBSCRIPTIONID }}
 
-      # A token of 30 minutes for this one container. The Azure CLI signs it with the account key it looks up itself, the
-      # same access azure-storage-sync.yml uses, so the identity needs no extra role.
+      # A token of 30 minutes for this one container, signed by the identity of the deployment. It needs Storage Blob Data
+      # Contributor on the container and Storage Blob Delegator on the account, and works wherever the account is.
+      # Until the product is provisioned with these roles, the Azure CLI signs it with the account key, which it finds only
+      # in the subscription of the product (EasyLife365/EasyLife365-Networking#71; remove the fallback after the last ring).
       - name: Get access to the files of earlier builds
         id: storage
         if: ${{ inputs.azure-storage-account != '' && inputs.azure-storage-folder != '' }}
@@ -101,14 +103,31 @@ jobs:
         run: |
           set -euo pipefail
           expiry=$(date -u -d '30 minutes' '+%Y-%m-%dT%H:%MZ')
-          sas=$(az storage container generate-sas --account-name "$ACCOUNT" --name "$CONTAINER" \
-            --permissions rwdl --expiry "$expiry" --https-only --only-show-errors -o tsv)
-          [ -n "$sas" ] || { echo "::error::No access token for $ACCOUNT/$CONTAINER"; exit 1; }
-          echo "::add-mask::$sas"
-          # The signature on its own as well, in case a tool prints the parts of the address.
-          signature=$(tr '&' '\n' <<< "$sas" | sed -n 's/^sig=//p')
-          echo "::add-mask::$signature"
-          echo "::add-mask::$(node -p 'decodeURIComponent(process.argv[1])' "$signature")"
+          mask() {
+            echo "::add-mask::$1"
+            # The signature on its own as well, in case a tool prints the parts of the address.
+            local signature
+            signature=$(tr '&' '\n' <<< "$1" | sed -n 's/^sig=//p')
+            echo "::add-mask::$signature"
+            echo "::add-mask::$(node -p 'decodeURIComponent(process.argv[1])' "$signature")"
+          }
+          sign() {
+            az storage container generate-sas --account-name "$ACCOUNT" --name "$CONTAINER" \
+              --permissions rwdl --expiry "$expiry" --https-only --only-show-errors -o tsv "$@"
+          }
+          # The identity may hold one of the two roles only, so the token is tried before it is used.
+          sas=$(sign --as-user --auth-mode login 2> "$RUNNER_TEMP/sign.log" || true)
+          if [ -n "$sas" ]; then
+            mask "$sas"
+            if ! az storage blob list --account-name "$ACCOUNT" --container-name "$CONTAINER" --sas-token "$sas" \
+              --num-results 1 --only-show-errors -o none 2> "$RUNNER_TEMP/sign.log"; then sas=''; fi
+          fi
+          if [ -z "$sas" ]; then
+            echo "The identity of this deployment has no access of its own to $ACCOUNT/$CONTAINER yet. Trying the account key."
+            sas=$(sign || true)
+            [ -n "$sas" ] || { echo "::error::No access token for $ACCOUNT/$CONTAINER. When the account has moved to another subscription, provision this product on this ring: that gives the identity its roles."; exit 1; }
+            mask "$sas"
+          fi
           echo "sas=$sas" >> "$GITHUB_OUTPUT"
 
       - name: Add the files of earlier builds
