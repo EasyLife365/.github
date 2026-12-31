@@ -49,7 +49,7 @@ jobs:
       # (EasyLife365/.github-private#325), anyone with Write on the library can create a hotfix/ branch with
       # unreviewed code and release it. It runs before restore, so no code of the commit has run yet. And without
       # --skip-duplicate, so a version pushed earlier from elsewhere fails the release instead of being kept
-      # silently (a re-run after a partial push fails too: the pushed packages are deleted by hand first).
+      # silently (a re-run after a partial push fails too: the next version is released instead).
       # A pre-release (X.Y.Z-...) is published for a review lane from any branch; pr_compliance.yml keeps it off main.
       - name: Check where the version comes from
         id: origin
@@ -163,6 +163,7 @@ jobs:
       # Of the script steps, only Restore and this one put the token in env. Code in any step of the job can
       # still read the job's token.
       - name: Publish packages
+        id: push
         shell: bash
         env:
           NUGET_PUSH_TOKEN: ${{ github.token }}
@@ -171,6 +172,35 @@ jobs:
           --api-key "$NUGET_PUSH_TOKEN"
           --source https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json
           ${{ steps.origin.outputs.skip-duplicate }}
+          2>&1 | tee "$RUNNER_TEMP/push.log"
+
+      # The push stops at the first package the feed refuses and says so only in its log. These two steps put
+      # the package, the reason and the next step on the summary page. They never change the result: the job has
+      # already failed. The script comes from this file's own repository and commit, as in the job below.
+      - name: Checkout the report script
+        if: ${{ failure() && steps.push.outcome == 'failure' }}
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .easylife-workflows
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/report-publish-failure.mjs
+            scripts/lib/publish-failure.mjs
+            scripts/lib/package-visibility.mjs
+            scripts/lib/pipeline-alert.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Name the package that stopped the push
+        if: ${{ failure() && steps.push.outcome == 'failure' }}
+        shell: bash
+        env:
+          PACKAGES: ${{ steps.packed.outputs.packages }}
+          VERSION: ${{ steps.version.outputs.versionWithoutV }}
+          PACKAGE_OWNER: ${{ github.repository_owner }}
+        run: PUSH_LOG="$RUNNER_TEMP/push.log" node .easylife-workflows/scripts/report-publish-failure.mjs
 
   # Every package of the organization is internal: our builds read them with the job's own token and rely on
   # it. GitHub may create a new package as private, and neither the push nor an API can set it, so this job

@@ -80,8 +80,17 @@ test('a public package is reported as an exposure, not as a routine change', () 
   assert.doesNotMatch(line, /Change visibility/);
 });
 
-test('the summary lists every package', () => {
-  assert.match(summary([{ name: 'a', visibility: 'internal' }, { name: 'b', error: 'x' }]), /\| a \| internal \|\n\| b \| not read: x \|/);
+test('the summary shows what needs a look first, with its link, and folds the rest away', () => {
+  const text = summary([{ name: 'a', visibility: 'internal', url: 'https://a' }, { name: 'b', error: 'x', url: 'https://b' }, { name: 'c', visibility: 'private', url: 'https://c' }]);
+  assert.match(text, /Visibility to change: 1 of 3 packages\. Could not be read: 1\./);
+  assert.match(text, /\| \[c\]\(https:\/\/c\) \| private \|\n\| \[b\]\(https:\/\/b\) \| not read: x \|/);
+  assert.match(text, /Internal, nothing to do \(1\)<\/summary>\n\n- a\n/);
+});
+
+test('the summary says that nothing has to be changed when every package is internal', () => {
+  const text = summary([{ name: 'a', visibility: 'internal' }, { name: 'b', visibility: 'internal' }]);
+  assert.match(text, /Every package is internal\. No visibility has to be changed\./);
+  assert.doesNotMatch(text, /\| Package/);
 });
 
 test('after a publish that did not succeed, the advice is to repair the publish, not to re-run this job', () => {
@@ -89,7 +98,7 @@ test('after a publish that did not succeed, the advice is to repair the publish,
   const lines = errorLines(verdict, false);
   assert.equal(lines.length, 2);
   for (const line of lines) {
-    assert.match(line, /delete the pushed packages of this version, then choose Re-run all jobs/);
+    assert.match(line, /follow the section Release stopped on the summary page/);
     assert.doesNotMatch(line, /only this failed job/);
   }
 });

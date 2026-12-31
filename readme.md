@@ -97,6 +97,21 @@ feed fails the install with an authentication error; a library that needs one ta
   version that still calls it must also move its `build-and-release.yml` to `ci_react_publish_v2.yml` and grant
   `packages: write`.
 
+### When a NuGet push stops halfway
+
+The push goes package by package and stops at the first one the feed refuses. An error then names that package,
+the reason and what to do next. The run's summary page also lists what was published and what was not.
+
+- **`409`:** this version of the package was already pushed. No package setting has to be changed. When an earlier
+  run of the release pushed it, publish a new release with the next version. When not, somebody else may have pushed it:
+  tell an organization owner before you release again.
+- **`403`:** the package does not give the repository the **Write** role. Give it only when this repository is the
+  one that publishes the package.
+- **After a partial push**, do not use that version in a product: publish a new release with the next version.
+  Except after a `409`, when nothing was published, or for a pre-release, *Re-run failed jobs* is enough.
+
+When the output does not show the package, the summary says so and names none.
+
 ### Package visibility
 
 Every package of the organization must be **internal**: the builds above read them with the job's own token, with no
@@ -108,8 +123,8 @@ the job *Package visibility*. When that job fails:
    role on the package; if you do not see *Package settings*, ask an organization owner.
 2. Re-run **only the failed job**. Publishing again would be refused, because the version exists.
 
-When the publish job failed too, the push stopped halfway: delete the pushed packages of that version, then
-choose *Re-run all jobs*. A package the push never reached shows up as not found until then.
+When the publish job failed too, the push stopped halfway: follow "When a NuGet push stops halfway" above. A
+new package the push never reached shows up as not found until it is published.
 
 This is needed once per new package: the visibility belongs to the package, not to a version. A package whose
 visibility cannot be read fails the job too. A **public** package is an exposure: tell an organization owner at
@@ -689,5 +704,6 @@ Prerequisites, the rules the review applies, and the rollout order are documente
 | `scripts/pr-compliance.mjs` | The deterministic pull request checks run by `pr_compliance.yml` |
 | `scripts/pr-agent-review.mjs` | The agent-review check run by `pr_agent_review.yml` |
 | `scripts/keyvault-references.mjs` | Refreshes and checks the Key Vault references of a ring's apps; wrapped by the action `actions/keyvault-references`. See "Key Vault references after provisioning" |
+| `scripts/report-publish-failure.mjs` | Names the package that stopped a NuGet push; see "When a NuGet push stops halfway" |
 | `scripts/check-package-visibility.mjs` | The visibility check after a publish; see "Package visibility" |
 | `scripts/post-deploy-check.mjs` | The check after a deploy run by `post_deploy_check.yml` |
