@@ -246,7 +246,7 @@ can change the licence.
   The `overrides` in its `package.json`, scoped under the lister, force tar, glob, minimatch and
   postcss-selector-parser to fixed releases. The tar, glob and minimatch fixes are a major above the range
   the lister's npm dependencies ask for, so Dependabot cannot
-  propose it. `overridesNotes` next to them names the advisories, the parents and when each override goes.
+  propose them. `overridesNotes` next to them names the advisories, the parents and when each override goes.
   A Dependabot bump of the lister does not remove one: patch day checks each, and removes it only when every
   parent asks for the fixed version. To move an override, edit its version and run `npm install --ignore-scripts`
   in that directory. tar 8 breaks package extraction in pacote and node-gyp, which the lister never calls; the
