@@ -4,5 +4,21 @@
   "description": "The Static Web Apps CLI that spa_deploy_v2.yml deploys with, with every package pinned",
   "dependencies": {
     "@azure/static-web-apps-cli": "2.1.0"
+  },
+  "overrides": {
+    "@azure/static-web-apps-cli": {
+      "adm-zip": "0.6.1"
+    },
+    "devcert": {
+      "tmp": "0.2.7"
+    },
+    "rimraf@^5": {
+      "glob": "15.0.14"
+    }
+  },
+  "overridesNotes": {
+    "adm-zip": "0.6.1 for the adm-zip advisories on 0.5.x and 0.6.0, the latest of them GHSA-7q85-xj36-vmfc. The CLI asks for ^0.5.14 and only calls new AdmZip(file) and extractAllTo(folder, true), in swa start and swa db init. Remove when the CLI asks for 0.6.1 or higher. Owner: the monthly patch day (its security lane).",
+    "tmp": "0.2.7 for GHSA-7c78-jf6q-g5cm (0.2.6), GHSA-ph9p-34f9-6g65 and GHSA-52f5-9888-hmc6. devcert asks for ^0.0.33 and only calls fileSync({ discardDescriptor: true }).name. Remove when devcert asks for 0.2.7 or higher. Owner: the monthly patch day (its security lane).",
+    "glob": "15.0.14 for GHSA-w4g8-mp59-hhc3, GHSA-ph72-6qx5-m2gq and GHSA-3g3m-2fjr-6pw4; it also brings minimatch 11 in place of the affected 9.x. rimraf 5 asks for ^10.3.7 and only calls glob and globSync, when its glob option is set. Keyed to rimraf 5: devcert's rimraf 2 needs the glob 7 API. Remove when rimraf asks for glob 15.0.14 or higher. Owner: the monthly patch day (its security lane)."
   }
 }
